@@ -25,9 +25,15 @@ differs from `main` in three ways; everything else below still applies.
   `GET /api/echobeat/inbound` reports journal and webhook counters;
   `POST /api/echobeat/replay` (`{"includeRejected":true}` to include calls that
   failed authentication) processes outstanding entries now. Both are private.
-- **One Tychron token.** A number with no carrier application row sends through
-  Tychron with `TYCHRON_API_TOKEN`, so the client numbers need no per-number
-  setup to reply.
+- **One Tychron setup, editable.** A number with no carrier application row
+  sends through Tychron with one shared API token, so the client numbers need
+  no per-number setup to reply. The token, the callback user/password and
+  optional send URLs are held in a carrier application row named `EchoBeat`
+  and edited from EchoWeb's `/admin` (`GET`/`PUT /api/echobeat/tychron`,
+  private). A value saved there wins over `TYCHRON_API_TOKEN`,
+  `TYCHRON_WEBHOOK_BASIC_USER/PASS` and `TYCHRON_SMS_URL/MMS_URL` in the
+  environment, and applies without a restart; if the database cannot be read,
+  the last values read stay in force.
 
 ## Run locally
 
