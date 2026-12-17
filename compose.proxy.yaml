@@ -14,7 +14,7 @@
 # the `trustedCIDR` row, which a request arriving through the proxy is not.
 # See "Carrier webhook ingress" in README.md for the proxy host requirements.
 services:
-  echo-service:
+  echobeat-service:
     networks:
       echo: {}
       proxy: {}

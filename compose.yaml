@@ -23,8 +23,10 @@
 #
 #   COMPOSE_FILE=compose.yaml:compose.proxy.yaml
 
+# EchoBeat: services, image and container are named echobeat-* so this stack
+# can share a Docker host and proxy network with a standard Echo stack.
 services:
-  echo-media-init:
+  echobeat-media-init:
     image: alpine:3.20
     user: "0:0"
     command: ["chown", "-R", "100:101", "/media"]
@@ -32,9 +34,9 @@ services:
       - media:/media
     restart: "no"
 
-  echo-service:
+  echobeat-service:
     depends_on:
-      echo-media-init:
+      echobeat-media-init:
         condition: service_completed_successfully
     build:
       context: .
@@ -50,8 +52,8 @@ services:
       labels:
         org.opencontainers.image.revision: ${ECHO_SERVICE_REVISION:-${BUILD_REVISION-}}
         org.opencontainers.image.source: https://github.com/localsplash/EchoService
-    image: echo-service:${ECHO_SERVICE_TAG:-dev}
-    container_name: ${ECHO_SERVICE_CONTAINER_NAME:-echo-service}
+    image: echobeat-service:${ECHO_SERVICE_TAG:-dev}
+    container_name: ${ECHO_SERVICE_CONTAINER_NAME:-echobeat-service}
     environment:
       TZ: ${TZ:-America/Los_Angeles}
       NODE_ENV: ${NODE_ENV:-production}
@@ -87,7 +89,7 @@ services:
       echo:
         # The service name also resolves on the optional proxy network.
         # Internal callers must use this name to stay inside trustedCIDR.
-        aliases: [echo-service-private]
+        aliases: [echobeat-service-private]
     logging:
       driver: json-file
       options:
