@@ -91,8 +91,10 @@ function requireWebhookBasicAuth(carrier) {
     // straight into the database. See trust.js `clientIp`.
     if (clientInTrustedNetwork(req, settings().trustedCIDR, trustedProxies())) return next();
 
-    const webhookUser = settings()[`${carrier}_WEBHOOK_BASIC_USER`] || '';
-    const webhookPass = settings()[`${carrier}_WEBHOOK_BASIC_PASS`] || '';
+    // EchoBeat: Tychron's pair can be corrected from /admin without a restart.
+    const admin = carrier === 'TYCHRON' && envSource() ? tychronSetup() : null;
+    const webhookUser = admin ? admin.webhookUser.value : settings()[`${carrier}_WEBHOOK_BASIC_USER`] || '';
+    const webhookPass = admin ? admin.webhookPass.value : settings()[`${carrier}_WEBHOOK_BASIC_PASS`] || '';
     if (!webhookUser && !webhookPass) return next();
     const header = req.headers.authorization || '';
     if (!header.startsWith('Basic ')) {
@@ -295,9 +297,15 @@ async function getBusinessPhoneSettings(iBusinessNumber) {
   if (!row) {
     // EchoBeat: every number sends through the one Tychron account, so a
     // number needs no carrier application row of its own.
-    const apiToken = settings().TYCHRON_API_TOKEN;
-    if (!apiToken) return null;
-    return { iBusinessNumber, eCarrierId: CARRIER_TYCHRON, carrier: 'Tychron', carrierApplicationName: 'EchoBeat', jsonSettings: { apiToken } };
+    if (!envSource()) return null;
+    await loadTychronAdmin();
+    const setup = tychronSetup();
+    if (!setup.apiToken.value) return null;
+    const jsonSettings = { apiToken: setup.apiToken.value };
+    // Endpoint overrides from /admin only; .env ones are platform settings
+    // that tychronEndpoints already reads.
+    for (const key of ['smsUrl', 'mmsUrl']) if (setup[key].source === 'admin') jsonSettings[key] = setup[key].value;
+    return { iBusinessNumber, eCarrierId: CARRIER_TYCHRON, carrier: 'Tychron', carrierApplicationName: ECHOBEAT_APPLICATION, jsonSettings };
   }
   return {
     ...row,
@@ -326,6 +334,52 @@ async function setCarrierApplication(iCarrierApplicationId, name, eCarrierId, js
     [iCarrierApplicationId ?? null, name, eCarrierId, settingsJson]
   );
   return rows?.[0]?.[0]?.iCarrierApplicationId ?? null;
+}
+
+// ── EchoBeat: Tychron setup, editable from /admin ────────────────────────────
+//
+// The values live in one carrier application row named "EchoBeat", in the same
+// table Echo's own Carrier Applications page writes, so nothing new is stored
+// anywhere. A value set there wins; a blank one falls back to the container
+// environment, which is what the stack starts with.
+
+const ECHOBEAT_APPLICATION = 'EchoBeat';
+const TYCHRON_SETUP = {
+  apiToken: 'TYCHRON_API_TOKEN',
+  webhookUser: 'TYCHRON_WEBHOOK_BASIC_USER',
+  webhookPass: 'TYCHRON_WEBHOOK_BASIC_PASS',
+  smsUrl: 'TYCHRON_SMS_URL',
+  mmsUrl: 'TYCHRON_MMS_URL',
+};
+let tychronAdmin = { id: null, values: {}, loadedAt: null, error: null };
+
+/**
+ * Read the row. A failure keeps the last values read: webhook authentication
+ * must not change its answer because the database blinked.
+ */
+async function loadTychronAdmin() {
+  try {
+    const row = (await getCarrierApplications(null)).find((item) => item.name === ECHOBEAT_APPLICATION);
+    const values = row ? (typeof row.jsonSettings === 'string' ? JSON.parse(row.jsonSettings) : row.jsonSettings) : {};
+    tychronAdmin = { id: row?.iCarrierApplicationId ?? null, values: values || {}, loadedAt: new Date().toISOString(), error: null };
+  } catch (error) {
+    tychronAdmin.error = error.message;
+  }
+  return tychronAdmin;
+}
+
+/** Each setting as it is in force, and where that value came from. */
+function tychronSetup() {
+  const environment = settings();
+  const out = {};
+  for (const [key, envKey] of Object.entries(TYCHRON_SETUP)) {
+    const fromAdmin = String(tychronAdmin.values[key] ?? '').trim();
+    const fromEnv = String(environment[envKey] ?? '').trim();
+    out[key] = fromAdmin
+      ? { value: fromAdmin, source: 'admin' }
+      : { value: fromEnv, source: fromEnv ? 'env' : 'unset' };
+  }
+  return out;
 }
 
 async function getCarriers() {
@@ -1434,6 +1488,60 @@ app.get('/api/echobeat/inbound', (_req, res) => {
   res.json({ journal: journal.stats(), webhooks: webhookWatch.snapshot() });
 });
 
+app.get('/api/echobeat/tychron', async (_req, res, next) => {
+  try {
+    const { error, loadedAt } = await loadTychronAdmin();
+    const setup = tychronSetup();
+    const token = setup.apiToken.value;
+    res.json({
+      // The API token is never sent back whole; the webhook pair is, because
+      // an admin has to be able to read it to enter it in Tychron.
+      apiToken: { set: Boolean(token), hint: token ? `…${token.slice(-4)}` : '', source: setup.apiToken.source },
+      webhookUser: setup.webhookUser,
+      webhookPass: setup.webhookPass,
+      smsUrl: { value: setup.smsUrl.source === 'admin' ? setup.smsUrl.value : '', source: setup.smsUrl.source },
+      mmsUrl: { value: setup.mmsUrl.source === 'admin' ? setup.mmsUrl.value : '', source: setup.mmsUrl.source },
+      endpoints: tychronEndpoints({
+        smsUrl: setup.smsUrl.source === 'admin' ? setup.smsUrl.value : '',
+        mmsUrl: setup.mmsUrl.source === 'admin' ? setup.mmsUrl.value : '',
+      }),
+      loadedAt,
+      error,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** A string sets a value, an empty string clears it back to .env, absent leaves it. */
+app.put('/api/echobeat/tychron', async (req, res, next) => {
+  try {
+    const current = await loadTychronAdmin();
+    if (current.error) return res.status(503).json({ error: 'The database could not be read; nothing was changed' });
+    const values = { ...current.values };
+    for (const key of Object.keys(TYCHRON_SETUP)) {
+      const raw = req.body?.[key];
+      if (raw === undefined || raw === null) continue;
+      const value = String(raw).trim();
+      if (value.length > 500) return res.status(400).json({ error: `${key} is too long` });
+      if (key === 'webhookUser' && value.includes(':')) return res.status(400).json({ error: 'The webhook user cannot contain a colon' });
+      if (value) values[key] = value;
+      else delete values[key];
+    }
+    try {
+      tychronEndpoints({ smsUrl: values.smsUrl, mmsUrl: values.mmsUrl });
+    } catch {
+      return res.status(400).json({ error: 'Send URLs must be http(s) addresses without embedded credentials' });
+    }
+    await setCarrierApplication(current.id, ECHOBEAT_APPLICATION, CARRIER_TYCHRON, values);
+    await loadTychronAdmin();
+    console.log(`[echobeat] Tychron setup changed from /admin: ${Object.keys(TYCHRON_SETUP).filter((key) => req.body?.[key] !== undefined && req.body?.[key] !== null).join(', ') || 'nothing'}`);
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post('/api/echobeat/replay', async (req, res, next) => {
   try {
     res.json(await replayJournal({ includeRejected: Boolean(req.body?.includeRejected), minAgeMs: 0 }));
@@ -1459,6 +1567,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   const { base, table } = envSource() ? { base: 'process environment', table: 'EchoBeat' } : sourceNames();
   journal.loadFromDisk();
+  if (envSource()) {
+    // Keeps webhook authentication in step with /admin within 15 seconds.
+    loadTychronAdmin();
+    setInterval(loadTychronAdmin, 15_000).unref();
+  }
   setInterval(() => {
     replayJournal().catch((error) => console.error(`[journal] replay failed: ${error.message}`));
   }, 60_000).unref();
