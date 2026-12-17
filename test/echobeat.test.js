@@ -70,6 +70,21 @@ test('EchoBeat: starts from the environment and journals every Tychron webhook b
     'error: HTTP 503', 'rejected', 'ignored: body is not JSON', 'ignored: unknown sms payload type "mystery"',
   ]);
 
+  // The legacy address Tychron already uses: one path for SMS and MMS, any
+  // letter case, same journal and same credentials.
+  const legacy = '/Messaging/WebhookHandlers/MobileMessages';
+  assert.equal((await post(legacy, sms, { Authorization: basic('ty-user:ty-pass') })).status, 503);
+  assert.equal((await post(legacy.toLowerCase(), JSON.stringify({ kind: 'mms_forward_req', id: 'mms-1', from: '+12025550100', to: ['+12025550199'], data: {} }), { Authorization: basic('ty-user:ty-pass') })).status, 503);
+  assert.equal((await post(legacy, '{"neither":true}', { Authorization: basic('ty-user:ty-pass') })).status, 204);
+  assert.equal((await post(legacy, sms)).status, 401);
+  assert.equal((await post('/Messaging/WebhookHandlers/Other', sms)).status, 403);
+  const later = await readLines(path.join(dir, journalFile));
+  assert.equal(later.length, 8);
+  const laterOutcomes = new Map((await readLines(path.join(dir, 'outcomes.ndjson'))).map((row) => [row.id, row.status]));
+  assert.deepEqual(later.slice(4).map((entry) => laterOutcomes.get(entry.id)), [
+    'error: HTTP 503', 'error: HTTP 503', 'ignored: payload has neither a type nor a kind', 'rejected',
+  ]);
+
   // The private API, journal status included, stays closed to an untrusted caller.
   assert.equal((await fetch(`${origin}/api/echobeat/inbound`)).status, 403);
 });
