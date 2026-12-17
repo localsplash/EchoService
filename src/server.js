@@ -54,6 +54,14 @@ const upload = multer({
   limits: { fileSize: 3.5 * 1024 * 1024, files: 10 }
 });
 
+/**
+ * EchoBeat: the address Tychron already posts to for these numbers, on the
+ * legacy host (mobileapi.localsplash.com). One address for SMS and MMS alike;
+ * the payload says which it is. Serving the same path here means Tychron's
+ * configuration does not change — only where that hostname is routed.
+ */
+const LEGACY_TYCHRON_PATH = '/Messaging/WebhookHandlers/MobileMessages';
+
 const app = express();
 const port = process.env.PORT || 8080;
 
@@ -601,7 +609,7 @@ app.use(helmet());
 // body, so the limit now has to cover the message itself.
 // EchoBeat: Tychron's webhooks are journalled to disk from the raw body before
 // anything else can refuse or lose them — see inboundJournal.js.
-app.use('/v1/tychron', journal.capture((req) => callerAddress(req)));
+app.use(['/v1/tychron', LEGACY_TYCHRON_PATH], journal.capture((req) => callerAddress(req)));
 app.use(express.json({ limit: '10mb' }));
 // Access lines go to the log viewer as a level of their own, and to stdout
 // exactly as before.
@@ -633,7 +641,7 @@ mountPolicy(app);
  * refused unless the caller is inside trustedCIDR. Before this, all of it was
  * readable by anyone who knew the hostname.
  */
-const OPEN_TO_ANY_NETWORK = [/^\/v1\/(bandwidth|tychron)\//, /^\/ping$/, /^\/api\/policy/];
+const OPEN_TO_ANY_NETWORK = [/^\/v1\/(bandwidth|tychron)\//, /^\/Messaging\/WebhookHandlers\/MobileMessages\/?$/i, /^\/ping$/, /^\/api\/policy/];
 
 app.use((req, res, next) => {
   if (OPEN_TO_ANY_NETWORK.some((pattern) => pattern.test(req.path))) return next();
@@ -1437,6 +1445,39 @@ app.post('/v1/tychron/mms', watchTychron, requireWebhookBasicAuth('TYCHRON'), as
   return res.sendStatus(204);
 });
 
+/**
+ * SMS or MMS, from the payload alone: MMS payloads carry `kind`, SMS payloads
+ * carry `type`. Used by the single legacy address and by journal replay.
+ */
+async function processTychronWebhook(payload) {
+  if (Array.isArray(payload)) {
+    // Not Tychron's documented shape, but a batch is unambiguous: take each.
+    const results = [];
+    for (const item of payload) results.push(await processTychronWebhook(item));
+    const failed = results.find((result) => !result.ok);
+    return failed || { ok: true, stored: results.length };
+  }
+  if (payload && typeof payload.kind === 'string') return processTychronMmsWebhook(payload);
+  if (payload && typeof payload.type === 'string') {
+    return /^mms/i.test(payload.type) ? processTychronMmsWebhook({ ...payload, kind: payload.type }) : processTychronSmsWebhook(payload);
+  }
+  return { ok: false, error: 'payload has neither a type nor a kind' };
+}
+
+app.post(LEGACY_TYCHRON_PATH, watchTychron, requireWebhookBasicAuth('TYCHRON'), async (req, res) => {
+  try {
+    const result = await processTychronWebhook(req.body);
+    if (!result.ok) {
+      console.warn(`[webhook:tychron:legacy] ${result.error} — acknowledging, a retry would not help`);
+      res.locals.journalStatus = `ignored: ${result.error}`;
+    }
+  } catch (error) {
+    console.error('[webhook:tychron:legacy] processing failed', error);
+    return res.sendStatus(503); // transient — ask Tychron to redeliver
+  }
+  return res.sendStatus(204); // never a body: on SMS a body is sent to the customer
+});
+
 // ── EchoBeat: journal status and replay ─────────────────────────────────────
 
 let replaying = false;
@@ -1462,9 +1503,12 @@ async function replayJournal({ includeRejected = false, minAgeMs } = {}) {
         continue;
       }
       try {
-        const result = /\/mms(\?|$)/.test(entry.route || '')
+        const route = entry.route || '';
+        const result = /\/v1\/tychron\/mms(\?|$)/.test(route)
           ? await processTychronMmsWebhook(payload)
-          : await processTychronSmsWebhook(payload);
+          : /\/v1\/tychron\/sms(\?|$)/.test(route)
+            ? await processTychronSmsWebhook(payload)
+            : await processTychronWebhook(payload);
         if (result.ok) {
           journal.setOutcome(entry.id, 'stored', 'replay');
           summary.stored += 1;

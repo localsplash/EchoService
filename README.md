@@ -25,6 +25,11 @@ differs from `main` in three ways; everything else below still applies.
   `GET /api/echobeat/inbound` reports journal and webhook counters;
   `POST /api/echobeat/replay` (`{"includeRejected":true}` to include calls that
   failed authentication) processes outstanding entries now. Both are private.
+- **The legacy callback address.** `POST /Messaging/WebhookHandlers/MobileMessages`
+  takes SMS and MMS alike and tells them apart from the payload (`kind` for
+  MMS, `type` for SMS). It is the address Tychron already posts to on
+  `mobileapi.localsplash.com`, so routing that one path here needs no change
+  in Tychron. It is journalled and authenticated exactly as `/v1/tychron/*`.
 - **One Tychron setup, editable.** A number with no carrier application row
   sends through Tychron with one shared API token, so the client numbers need
   no per-number setup to reply. The token, the callback user/password and
