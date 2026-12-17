@@ -30,12 +30,36 @@ const SETTING_KEYS = [
   'BANDWIDTH_API_SECRET',
   'BANDWIDTH_APPLICATION_ID',
   'BANDWIDTH_MESSAGING_API_BASE_URL',
+  // EchoBeat: one Tychron token for every number that has no carrier
+  // application row of its own.
+  'TYCHRON_API_TOKEN',
 ];
 
 let cache = null;
 let store = null;
 
+/**
+ * EchoBeat runs without NocoDB: with SETTINGS_SOURCE=env the settings are the
+ * process environment, read once. There is then no store to be unreachable,
+ * so the settings gate can never close the carrier webhooks.
+ */
+function envSource() {
+  return (process.env.SETTINGS_SOURCE || '').trim().toLowerCase() === 'env';
+}
+
+function envStore() {
+  const values = Object.create(null);
+  for (const key of SETTING_KEYS) {
+    const raw = (process.env[key] || '').trim();
+    if (raw) values[key] = raw;
+  }
+  const cidr = (process.env.TRUSTED_CIDR || '').trim();
+  if (cidr) values.trustedCIDR = cidr;
+  return { get: async () => values, invalidate() {} };
+}
+
 function nocoStore() {
+  if (!store && envSource()) store = envStore();
   if (!store) store = new NocoSettingsStore({
     baseUrl: process.env.NOCODB_BASE_URL,
     token: process.env.NOCODB_API_TOKEN,
@@ -78,7 +102,7 @@ function invalidateSettings() {
 }
 
 module.exports = {
-  CACHE_TTL_MS, SETTING_KEYS,
+  CACHE_TTL_MS, SETTING_KEYS, envSource,
   SettingsUnavailableError, readTrustedCidr, refreshSettings,
   ensureFreshSettings, settings, invalidateSettings,
 };

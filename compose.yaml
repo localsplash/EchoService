@@ -23,8 +23,10 @@
 #
 #   COMPOSE_FILE=compose.yaml:compose.proxy.yaml
 
+# EchoBeat: services, image and container are named echobeat-* so this stack
+# can share a Docker host and proxy network with a standard Echo stack.
 services:
-  echo-media-init:
+  echobeat-media-init:
     image: alpine:3.20
     user: "0:0"
     command: ["chown", "-R", "100:101", "/media"]
@@ -32,9 +34,9 @@ services:
       - media:/media
     restart: "no"
 
-  echo-service:
+  echobeat-service:
     depends_on:
-      echo-media-init:
+      echobeat-media-init:
         condition: service_completed_successfully
     build:
       context: .
@@ -50,17 +52,30 @@ services:
       labels:
         org.opencontainers.image.revision: ${ECHO_SERVICE_REVISION:-${BUILD_REVISION-}}
         org.opencontainers.image.source: https://github.com/localsplash/EchoService
-    image: echo-service:${ECHO_SERVICE_TAG:-dev}
-    container_name: ${ECHO_SERVICE_CONTAINER_NAME:-echo-service}
+    image: echobeat-service:${ECHO_SERVICE_TAG:-dev}
+    container_name: ${ECHO_SERVICE_CONTAINER_NAME:-echobeat-service}
     environment:
       TZ: ${TZ:-America/Los_Angeles}
       NODE_ENV: ${NODE_ENV:-production}
       PORT: "8080"
       MEDIA_ROOT: /media
-      # Only the settings-store credentials are bootstrap. Database coordinates
-      # and carrier settings come from PlatformConfig.
-      NOCODB_BASE_URL: ${NOCODB_BASE_URL:?the PlatformConfig NocoDB URL}
-      NOCODB_API_TOKEN: ${ECHO_SERVICE_NOCODB_API_TOKEN:?this service NocoDB token}
+      # EchoBeat: no NocoDB. Every setting is this environment block, read
+      # once at start; changing one means recreating the container.
+      SETTINGS_SOURCE: env
+      DB_HOST: ${ECHO_DB_HOST:?MySQL's hostname on the Echo network}
+      DB_PORT: ${ECHO_DB_PORT:-3306}
+      DB_NAME: ${ECHO_DB_NAME:-echo_db}
+      DB_USER: ${ECHO_SERVICE_DB_USER:-echo_service}
+      DB_PASSWORD: ${ECHO_SERVICE_DB_PASSWORD:?the echo_service MySQL password}
+      # Callers inside this range reach the private /api without credentials:
+      # it must cover the Echo network and nothing public.
+      TRUSTED_CIDR: ${ECHO_TRUSTED_CIDR:?the Echo network's subnet, e.g. 172.30.0.0/24}
+      # Basic auth Tychron presents on /v1/tychron/{sms,mms}. Both blank
+      # leaves the webhooks unauthenticated.
+      TYCHRON_WEBHOOK_BASIC_USER: ${TYCHRON_WEBHOOK_BASIC_USER-}
+      TYCHRON_WEBHOOK_BASIC_PASS: ${TYCHRON_WEBHOOK_BASIC_PASS-}
+      # The one Tychron API token every number sends with.
+      TYCHRON_API_TOKEN: ${TYCHRON_API_TOKEN-}
       # Deployment network policy, not a setting. With a reverse proxy in
       # front, leave this at the loopback default so X-Forwarded-For is
       # ignored and no public request can be taken for a trusted one.
@@ -74,7 +89,7 @@ services:
       echo:
         # The service name also resolves on the optional proxy network.
         # Internal callers must use this name to stay inside trustedCIDR.
-        aliases: [echo-service-private]
+        aliases: [echobeat-service-private]
     logging:
       driver: json-file
       options:

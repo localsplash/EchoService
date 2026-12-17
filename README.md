@@ -2,6 +2,33 @@
 
 Mid-tier API for frontend data interactions.
 
+## EchoBeat branch
+
+This branch is the temporary EchoBeat deployment (`echobeat.localsplash.com`),
+which restores Tychron SMS/MMS handling for a fixed list of client numbers. It
+differs from `main` in three ways; everything else below still applies.
+
+- **No NocoDB.** `compose.yaml` sets `SETTINGS_SOURCE=env`, and every setting
+  (database coordinates, `TRUSTED_CIDR`, the Tychron webhook credentials) is a
+  container environment variable read once at start. With no settings store to
+  be unreachable, the settings gate cannot close the carrier webhooks. Without
+  `SETTINGS_SOURCE=env` the service still reads PlatformConfig as on `main`.
+- **Inbound journal.** Every request to `/v1/tychron/*` is appended to
+  `LOG_DIR/inbound/journal-YYYY-MM-DD.ndjson` and fsynced from the raw body,
+  before authentication, JSON parsing or the database
+  ([`src/inboundJournal.js`](src/inboundJournal.js)). A message whose database
+  write fails is answered `503` so Tychron redelivers, and is also retried from
+  the journal every minute and at start. Payloads that cannot be stored (not
+  JSON, unknown type) and calls that fail authentication are acknowledged or
+  refused as before but stay in the journal. Messages to numbers outside the
+  client list are stored like any other; EchoWeb's admin page lists them.
+  `GET /api/echobeat/inbound` reports journal and webhook counters;
+  `POST /api/echobeat/replay` (`{"includeRejected":true}` to include calls that
+  failed authentication) processes outstanding entries now. Both are private.
+- **One Tychron token.** A number with no carrier application row sends through
+  Tychron with `TYCHRON_API_TOKEN`, so the client numbers need no per-number
+  setup to reply.
+
 ## Run locally
 
 ```bash
