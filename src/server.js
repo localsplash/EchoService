@@ -20,6 +20,7 @@ const {
   settings,
   refreshSettings,
   ensureFreshSettings,
+  envSource,
   SettingsUnavailableError
 } = require('./settings');
 const { sourceNames } = require('./nocoSettings');
@@ -36,6 +37,7 @@ const { carrierWebhookUrls } = require('./carrierWebhooks');
 const { clientInTrustedNetwork } = require('./trust');
 const logbook = require('./logbook');
 const webhookWatch = require('./webhookWatch');
+const journal = require('./inboundJournal');
 const {
   loadPolicy,
   policyState,
@@ -290,7 +292,13 @@ const CARRIER_TYCHRON = 8;
 async function getBusinessPhoneSettings(iBusinessNumber) {
   const [rows] = await echoDb().query('CALL sms_usp_BusinessPhone_GET(?)', [iBusinessNumber]);
   const row = rows?.[0]?.[0];
-  if (!row) return null;
+  if (!row) {
+    // EchoBeat: every number sends through the one Tychron account, so a
+    // number needs no carrier application row of its own.
+    const apiToken = settings().TYCHRON_API_TOKEN;
+    if (!apiToken) return null;
+    return { iBusinessNumber, eCarrierId: CARRIER_TYCHRON, carrier: 'Tychron', carrierApplicationName: 'EchoBeat', jsonSettings: { apiToken } };
+  }
   return {
     ...row,
     jsonSettings: typeof row.jsonSettings === 'string' ? JSON.parse(row.jsonSettings) : row.jsonSettings
@@ -537,6 +545,9 @@ app.use(helmet());
 // 1 MB was enough while every inbound attachment was a Bandwidth URL to
 // fetch later. Tychron delivers MMS media inline as base64 in the webhook
 // body, so the limit now has to cover the message itself.
+// EchoBeat: Tychron's webhooks are journalled to disk from the raw body before
+// anything else can refuse or lose them — see inboundJournal.js.
+app.use('/v1/tychron', journal.capture((req) => callerAddress(req)));
 app.use(express.json({ limit: '10mb' }));
 // Access lines go to the log viewer as a level of their own, and to stdout
 // exactly as before.
@@ -1349,6 +1360,7 @@ app.post('/v1/tychron/sms', watchTychron, requireWebhookBasicAuth('TYCHRON'), as
     const result = await processTychronSmsWebhook(req.body);
     if (!result.ok) {
       console.warn(`[webhook:tychron:sms] ${result.error} — acknowledging, a retry would not help`);
+      res.locals.journalStatus = `ignored: ${result.error}`;
     }
   } catch (error) {
     console.error('[webhook:tychron:sms] processing failed', error);
@@ -1362,12 +1374,72 @@ app.post('/v1/tychron/mms', watchTychron, requireWebhookBasicAuth('TYCHRON'), as
     const result = await processTychronMmsWebhook(req.body);
     if (!result.ok) {
       console.warn(`[webhook:tychron:mms] ${result.error} — acknowledging, a retry would not help`);
+      res.locals.journalStatus = `ignored: ${result.error}`;
     }
   } catch (error) {
     console.error('[webhook:tychron:mms] processing failed', error);
     return res.sendStatus(503); // transient — ask Tychron to redeliver
   }
   return res.sendStatus(204);
+});
+
+// ── EchoBeat: journal status and replay ─────────────────────────────────────
+
+let replaying = false;
+
+/**
+ * Process journal entries that never reached the database. Runs on a timer
+ * and on demand; `includeRejected` also takes entries that failed webhook
+ * authentication, for after a credential mix-up has been put right.
+ */
+async function replayJournal({ includeRejected = false, minAgeMs } = {}) {
+  if (replaying) return { busy: true };
+  replaying = true;
+  const summary = { tried: 0, stored: 0, ignored: 0, failed: 0 };
+  try {
+    for (const entry of journal.listPending({ includeRejected, minAgeMs })) {
+      summary.tried += 1;
+      let payload;
+      try {
+        payload = JSON.parse(entry.body);
+      } catch {
+        journal.setOutcome(entry.id, 'ignored: body is not JSON', 'replay');
+        summary.ignored += 1;
+        continue;
+      }
+      try {
+        const result = /\/mms(\?|$)/.test(entry.route || '')
+          ? await processTychronMmsWebhook(payload)
+          : await processTychronSmsWebhook(payload);
+        if (result.ok) {
+          journal.setOutcome(entry.id, 'stored', 'replay');
+          summary.stored += 1;
+        } else {
+          journal.setOutcome(entry.id, `ignored: ${result.error}`, 'replay');
+          summary.ignored += 1;
+        }
+      } catch (error) {
+        summary.failed += 1;
+        console.error(`[journal] replay of ${entry.id} failed, will retry: ${error.message}`);
+      }
+    }
+  } finally {
+    replaying = false;
+  }
+  if (summary.tried) console.log(`[journal] replay: ${JSON.stringify(summary)}`);
+  return summary;
+}
+
+app.get('/api/echobeat/inbound', (_req, res) => {
+  res.json({ journal: journal.stats(), webhooks: webhookWatch.snapshot() });
+});
+
+app.post('/api/echobeat/replay', async (req, res, next) => {
+  try {
+    res.json(await replayJournal({ includeRejected: Boolean(req.body?.includeRejected), minAgeMs: 0 }));
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.use((err, _req, res, _next) => {
@@ -1385,7 +1457,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Configured startup retries once after five seconds, then exits on failure. */
 async function main() {
-  const { base, table } = sourceNames();
+  const { base, table } = envSource() ? { base: 'process environment', table: 'EchoBeat' } : sourceNames();
+  journal.loadFromDisk();
+  setInterval(() => {
+    replayJournal().catch((error) => console.error(`[journal] replay failed: ${error.message}`));
+  }, 60_000).unref();
   for (let attempt = 1; ; attempt++) {
     try {
       await refreshSettings();
