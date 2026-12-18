@@ -38,7 +38,7 @@ const { clientInTrustedNetwork } = require('./trust');
 const logbook = require('./logbook');
 const webhookWatch = require('./webhookWatch');
 const journal = require('./inboundJournal');
-const { fitImageForMms } = require('./mmsImage');
+const { fitImageForMms, fitForBandwidth } = require('./mmsImage');
 const spamCheck = require('./spamCheck');
 const forwarder = require('./forwarder');
 const {
@@ -1002,6 +1002,7 @@ app.post('/api/conversations/:customer/send', async (req, res) => {
     // ── Load draft media and upload each to Bandwidth ─────────────────────
     const bandwidthMediaUrls = [];
     const mediaRecords = []; // to insert after message is created
+    const drafts = [];
 
     for (const draftId of draftMediaIds) {
       const draft = await getDraftMedia(String(draftId));
@@ -1019,18 +1020,32 @@ app.post('/api/conversations/:customer/send', async (req, res) => {
         console.warn(`[send] Draft file missing on disk: ${draftFilePath} — skipping`);
         continue;
       }
-      const buffer = fs.readFileSync(draftFilePath);
+      drafts.push({ draft, draftFilePath, buffer: fs.readFileSync(draftFilePath) });
+    }
 
-      const bandwidthMediaName = `echo-${draft.uidDraftMediaId}-${draft.displayName}`;
-      const bandwidthUrl = await uploadMedia(bandwidthMediaName, buffer, draft.contentType, carrierSettings);
+    // Shrink images so the whole message fits what carriers accept (about
+    // 1 MB; over it Bandwidth reports 4411). The stored copy is the one sent.
+    const fitted = await fitForBandwidth(drafts.map(({ draft, buffer }) => ({
+      buffer, contentType: draft.contentType, displayName: draft.displayName,
+    })));
+
+    for (let index = 0; index < drafts.length; index++) {
+      const { draft, draftFilePath } = drafts[index];
+      const fit = fitted[index];
+      if (fit.note) console.log(`[send:bandwidth] ${draft.displayName}: ${fit.note}`);
+
+      const bandwidthMediaName = `echo-${draft.uidDraftMediaId}-${fit.displayName}`;
+      const bandwidthUrl = await uploadMedia(bandwidthMediaName, fit.buffer, fit.contentType, carrierSettings);
       bandwidthMediaUrls.push(bandwidthUrl);
 
       mediaRecords.push({
         uidMediaId: draft.uidDraftMediaId, // reuse the UUID; draft rows are deleted after send
         providerId: bandwidthUrl,
-        iContentLength: Number(draft.iContentLength) || buffer.length,
-        displayName: draft.displayName,
-        contentType: draft.contentType,
+        iContentLength: fit.resized ? fit.buffer.length : Number(draft.iContentLength) || fit.buffer.length,
+        displayName: fit.displayName,
+        contentType: fit.contentType,
+        resized: fit.resized,
+        buffer: fit.buffer,
         draftStoragePath: draft.storagePath,
         draftThumbnailPath: draft.thumbnailPath,
         draftFilePath
@@ -1065,7 +1080,12 @@ app.post('/api/conversations/:customer/send', async (req, res) => {
           // Move the draft file into the permanent per-message layout.
           const { dir, filePath, thumbPath } = buildStoragePaths(business, customer, iMessageId, rec.uidMediaId, rec.displayName);
           fs.mkdirSync(dir, { recursive: true });
-          fs.renameSync(rec.draftFilePath, filePath);
+          if (rec.resized) {
+            fs.writeFileSync(filePath, rec.buffer);
+            unlinkIfExists(rec.draftFilePath);
+          } else {
+            fs.renameSync(rec.draftFilePath, filePath);
+          }
 
           // Generate a thumbnail for images (not drafts — only once the
           // attachment is promoted to a sent message, for thread rendering).

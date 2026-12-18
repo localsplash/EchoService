@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const sharp = require('sharp');
-const { fitImageForMms, TARGET_BYTES } = require('../src/mmsImage');
+const { fitImageForMms, fitForBandwidth, TARGET_BYTES, BANDWIDTH_MESSAGE_BYTES } = require('../src/mmsImage');
 const { MAX_MMS_PART_ENCODED_BYTES } = require('../src/tychron');
 
 /** A noisy image: random pixels do not compress, so it is genuinely large. */
@@ -51,4 +51,30 @@ test('an image that cannot be decoded is passed through rather than failing the 
   assert.equal(out.resized, false);
   assert.equal(out.buffer, junk);
   assert.match(out.note, /could not be read/);
+});
+
+test('Bandwidth: a message of large photos is shrunk to fit about 1 MB in total; a small image is left as it is', async () => {
+  const big = await noisyImage(3000, 2000, 'png', 4);
+  const small = await noisyImage(200, 150, 'jpeg');
+  const out = await fitForBandwidth([
+    { buffer: big, contentType: 'image/png', displayName: 'logo.png' },
+    { buffer: big, contentType: 'image/png', displayName: 'logo2.png' },
+    { buffer: small, contentType: 'image/jpeg', displayName: 'small.jpg' },
+  ]);
+  assert.deepEqual(out.map((item) => [item.displayName, item.contentType, item.resized]), [
+    ['logo.jpg', 'image/jpeg', true], ['logo2.jpg', 'image/jpeg', true], ['small.jpg', 'image/jpeg', false],
+  ]);
+  assert.equal(out[2].buffer, small);
+  const total = out.reduce((sum, item) => sum + item.buffer.length, 0);
+  assert.ok(total <= BANDWIDTH_MESSAGE_BYTES, `${total} bytes`);
+  assert.ok(out[0].buffer.length <= Math.floor(BANDWIDTH_MESSAGE_BYTES / 3), `${out[0].buffer.length} bytes`);
+});
+
+test('Bandwidth: what cannot be made to fit is refused before anything is sent', async () => {
+  const pdf = Buffer.alloc(1200 * 1024, 7);
+  await assert.rejects(
+    fitForBandwidth([{ buffer: pdf, contentType: 'application/pdf', displayName: 'quote.pdf' }]),
+    (error) => error.notSent === true && /too large to send: 1200 KB in total \(quote\.pdf 1200 KB\)/.test(error.message),
+  );
+  assert.deepEqual(await fitForBandwidth([]), []);
 });
