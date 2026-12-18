@@ -33,6 +33,10 @@ const SETTING_KEYS = [
   // EchoBeat: one Tychron token for every number that has no carrier
   // application row of its own.
   'TYCHRON_API_TOKEN',
+  // EchoBeat spam check: starting values; /admin can override them.
+  'GEMINI_API_KEY',
+  'SPAM_CHECK_MODEL',
+  'GEMINI_BASE_URL',
 ];
 
 let cache = null;
