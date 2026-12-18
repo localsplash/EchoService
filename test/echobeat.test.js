@@ -89,7 +89,7 @@ test('EchoBeat: starts from the environment and journals every Tychron webhook b
   assert.equal((await fetch(`${origin}/api/echobeat/inbound`)).status, 403);
 });
 
-async function startEchoBeat(t, overrides) {
+async function startEchoBeat(t, overrides, nodeArgs = []) {
   const reservation = http.createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -102,7 +102,7 @@ async function startEchoBeat(t, overrides) {
     TRUSTED_CIDR: '10.0.0.0/8',
     ...overrides,
   };
-  const child = spawn(process.execPath, ['src/server.js'], { cwd: path.resolve(__dirname, '..'), env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [...nodeArgs, 'src/server.js'], { cwd: path.resolve(__dirname, '..'), env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', (data) => { output += data; });
   child.stderr.on('data', (data) => { output += data; });
@@ -171,4 +171,64 @@ test('EchoBeat: Bandwidth at its legacy addresses, journalled, kept for retry, a
   const second = await startEchoBeat(t, { ...shared, TRUSTED_CIDR: '127.0.0.0/8' });
   const replay = await (await fetch(`${second.origin}/api/echobeat/replay`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
   assert.deepEqual(replay, { tried: 3, stored: 0, ignored: 0, failed: 3 });
+});
+
+test('EchoBeat: the Bandwidth numbers reply through Bandwidth; every other number still through Tychron', { timeout: 20_000 }, async (t) => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'echobeat-send-test-'));
+  t.after(() => fs.rm(tempDir, { recursive: true, force: true }));
+
+  // Both carriers' send APIs, on one local server.
+  const carrierCalls = [];
+  const carriers = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      carrierCalls.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(body || '{}') });
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url.startsWith('/bandwidth/')) return res.end(JSON.stringify({ id: 'bw-sent-1' }));
+      const to = JSON.parse(body || '{}').to;
+      return res.end(JSON.stringify({ [String(to).replace(/\D/g, '')]: { id: 'ty-sent-1' } }));
+    });
+  });
+  carriers.listen(0, '127.0.0.1');
+  await once(carriers, 'listening');
+  t.after(() => new Promise((resolve) => carriers.close(resolve)));
+  const carrierBase = `http://127.0.0.1:${carriers.address().port}`;
+
+  const sqlLog = path.join(tempDir, 'sql.ndjson');
+  const { origin } = await startEchoBeat(t, {
+    TRUSTED_CIDR: '127.0.0.0/8',
+    MEDIA_ROOT: path.join(tempDir, 'media'), LOG_DIR: path.join(tempDir, 'logs'),
+    FAKE_MYSQL_LOG: sqlLog,
+    ECHOBEAT_BANDWIDTH_NUMBERS: '18776356225, 9512214111',
+    BANDWIDTH_ACCOUNT_ID: 'acct-1', BANDWIDTH_API_TOKEN: 'bw-token', BANDWIDTH_API_SECRET: 'bw-secret',
+    BANDWIDTH_APPLICATION_ID: 'app-1', BANDWIDTH_MESSAGING_API_BASE_URL: `${carrierBase}/bandwidth`,
+    TYCHRON_API_TOKEN: 'ty-token', TYCHRON_SMS_URL: `${carrierBase}/tychron/sms`,
+  }, ['--require', path.join(__dirname, 'fixtures', 'fakeMysql.js')]);
+
+  const send = (businessNumber, text) => fetch(`${origin}/api/conversations/2025550100/send`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ businessNumber, text }),
+  }).then((response) => response.json());
+
+  assert.equal((await send('8776356225', 'from the toll-free number')).ok, true);
+  assert.equal((await send('19512214111', 'from the 951 number')).ok, true);
+  assert.equal((await send('2025550199', 'from a Tychron client')).ok, true);
+
+  assert.deepEqual(carrierCalls.map((call) => call.url), ['/bandwidth/users/acct-1/messages', '/bandwidth/users/acct-1/messages', '/tychron/sms']);
+  assert.equal(carrierCalls[0].auth, basic('bw-token:bw-secret'));
+  assert.deepEqual(carrierCalls[0].body, { applicationId: 'app-1', from: '+18776356225', to: ['+12025550100'], text: 'from the toll-free number' });
+  assert.equal(carrierCalls[1].body.from, '+19512214111');
+  assert.equal(carrierCalls[2].auth, 'Bearer ty-token');
+
+  // Stored as outbound under Bandwidth's id, so its delivery receipts find it.
+  const inserts = (await readLines(sqlLog)).filter((row) => /sms_usp_Message_INS/.test(row.sql));
+  assert.equal(inserts[0].params[0], 'bw-sent-1');
+  assert.equal(inserts[0].params[2], 8776356225);
+
+  const status = await (await fetch(`${origin}/api/echobeat/bandwidth`)).json();
+  assert.deepEqual(status.numbers, ['18776356225', '19512214111']);
+  assert.deepEqual(status.account, { accountId: true, apiToken: true, apiSecret: true, applicationId: true });
+  assert.equal(status.callbackAuth, false);
+  assert.equal(status.callbacks.inbound, '/Messaging/WebhookHandlers/BandwidthMessages');
+  assert.equal(JSON.stringify(status).includes('bw-secret'), false);
 });

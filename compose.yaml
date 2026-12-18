@@ -82,8 +82,11 @@ services:
       # blank leaves those callbacks unauthenticated.
       BANDWIDTH_WEBHOOK_BASIC_USER: ${BANDWIDTH_WEBHOOK_BASIC_USER-}
       BANDWIDTH_WEBHOOK_BASIC_PASS: ${BANDWIDTH_WEBHOOK_BASIC_PASS-}
-      # Bandwidth API account: used to download inbound MMS media (and to send,
-      # for numbers assigned to Bandwidth).
+      # The client numbers on Bandwidth: they reply (and forward) through
+      # Bandwidth with the account below; every other number uses Tychron.
+      ECHOBEAT_BANDWIDTH_NUMBERS: ${ECHOBEAT_BANDWIDTH_NUMBERS:-18776356225,19512214111}
+      # Bandwidth API account: sends for the numbers above and downloads
+      # inbound MMS media.
       BANDWIDTH_ACCOUNT_ID: ${BANDWIDTH_ACCOUNT_ID-}
       BANDWIDTH_API_TOKEN: ${BANDWIDTH_API_TOKEN-}
       BANDWIDTH_API_SECRET: ${BANDWIDTH_API_SECRET-}

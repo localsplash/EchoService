@@ -327,13 +327,48 @@ function rmdirIfEmpty(absoluteDir) {
 /** sms_lkp_Carrier.eCarrierId for Tychron. */
 const CARRIER_TYCHRON = 8;
 
+// ── EchoBeat: the Bandwidth numbers ──────────────────────────────────────────
+//
+// A short, fixed list (ECHOBEAT_BANDWIDTH_NUMBERS) of client numbers that live
+// on Bandwidth. With no carrier application row of their own they send
+// through the existing Bandwidth flow with the BANDWIDTH_* account from the
+// environment; every other number keeps the Tychron fallback below.
+
+const ECHOBEAT_BANDWIDTH_APPLICATION = 'EchoBeat Bandwidth';
+const BANDWIDTH_ACCOUNT = {
+  accountId: 'BANDWIDTH_ACCOUNT_ID',
+  apiToken: 'BANDWIDTH_API_TOKEN',
+  apiSecret: 'BANDWIDTH_API_SECRET',
+  applicationId: 'BANDWIDTH_APPLICATION_ID',
+};
+
+/** The Bandwidth numbers as 10-digit numbers. */
+function bandwidthNumbers() {
+  const listed = String(settings().ECHOBEAT_BANDWIDTH_NUMBERS || '').split(/[\s,;]+/).filter(Boolean);
+  return new Set(listed.map(normalizeUs10).filter((number) => String(number).length === 10));
+}
+
+function bandwidthAccount() {
+  const environment = settings();
+  const out = {};
+  for (const [key, envKey] of Object.entries(BANDWIDTH_ACCOUNT)) {
+    const value = String(environment[envKey] ?? '').trim();
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
 async function getBusinessPhoneSettings(iBusinessNumber) {
   const [rows] = await echoDb().query('CALL sms_usp_BusinessPhone_GET(?)', [iBusinessNumber]);
   const row = rows?.[0]?.[0];
   if (!row) {
-    // EchoBeat: every number sends through the one Tychron account, so a
-    // number needs no carrier application row of its own.
     if (!envSource()) return null;
+    if (bandwidthNumbers().has(normalizeUs10(iBusinessNumber))) {
+      // No eCarrierId: anything that is not Tychron takes the Bandwidth flow.
+      return { iBusinessNumber, eCarrierId: null, carrier: 'Bandwidth', carrierApplicationName: ECHOBEAT_BANDWIDTH_APPLICATION, jsonSettings: bandwidthAccount() };
+    }
+    // EchoBeat: every other number sends through the one Tychron account, so
+    // a number needs no carrier application row of its own.
     await loadTychronAdmin();
     const setup = tychronSetup();
     if (!setup.apiToken.value) return null;
@@ -468,7 +503,7 @@ async function sendBandwidthMessage({ from, to, text, media, settings: bwSetting
   const apiSecret     = bwSettings?.apiSecret     ?? settings().BANDWIDTH_API_SECRET;
   const applicationId = bwSettings?.applicationId ?? settings().BANDWIDTH_APPLICATION_ID;
 
-  const source = settings ? 'DB' : 'env';
+  const source = bwSettings ? 'DB' : 'env';
   console.log(`[send] Bandwidth credentials source: ${source}`);
   console.log(`[send]   accountId:     ${mask(accountId)}`);
   console.log(`[send]   apiToken:      ${mask(apiToken)}`);
@@ -1234,7 +1269,10 @@ async function processBandwidthEvents(events) {
         }
 
         stored += 1;
-        if (iMessageId) spamCheck.kick();
+        if (iMessageId) {
+          spamCheck.kick();
+          forwarder.kick();
+        }
         continue;
       }
 
@@ -1246,6 +1284,11 @@ async function processBandwidthEvents(events) {
         description: raw.description ?? null
       });
 
+      // EchoBeat: the report may be for a forward, which is not a message.
+      if (!updated && await forwarder.report(sMessageId, eventTypeId, raw.description ?? null)) {
+        console.log(`[webhook:bandwidth] report for forward ${sMessageId}: ${eventType}`);
+        continue;
+      }
       if (!updated) lostEvents += 1;
     } catch (error) {
       console.error('webhook processing failed', error, raw);
@@ -1623,6 +1666,25 @@ app.get('/api/echobeat/inbound', (_req, res) => {
   res.json({ journal: journal.stats(), webhooks: webhookWatch.snapshot() });
 });
 
+/**
+ * The Bandwidth numbers and whether the account is set — never the values.
+ * Private, for EchoWeb's /admin.
+ */
+app.get('/api/echobeat/bandwidth', (_req, res) => {
+  const account = bandwidthAccount();
+  const environment = settings();
+  res.json({
+    numbers: [...bandwidthNumbers()].map((number) => `1${number}`),
+    account: Object.fromEntries(Object.keys(BANDWIDTH_ACCOUNT).map((key) => [key, Boolean(account[key])])),
+    callbackAuth: Boolean(environment.BANDWIDTH_WEBHOOK_BASIC_USER || environment.BANDWIDTH_WEBHOOK_BASIC_PASS),
+    callbacks: {
+      inbound: LEGACY_BANDWIDTH_INBOUND_PATH,
+      status: LEGACY_BANDWIDTH_STATUS_PATH,
+    },
+    webhook: webhookWatch.snapshot().providers?.find((provider) => provider.provider === 'bandwidth') ?? null,
+  });
+});
+
 app.get('/api/echobeat/tychron', async (_req, res, next) => {
   try {
     const { error, loadedAt } = await loadTychronAdmin();
@@ -1732,6 +1794,10 @@ app.post('/api/echobeat/spam/test', async (req, res) => {
  */
 async function sendForward({ business, to, text }) {
   const phone = await getBusinessPhoneSettings(business);
+  // A Bandwidth number announces through Bandwidth: Tychron cannot send from it.
+  if (phone && Number(phone.eCarrierId) !== CARRIER_TYCHRON && phone.carrier === 'Bandwidth') {
+    return sendBandwidthMessage({ from: toE164Us10(business), to: toE164Us10(to), text, settings: phone.jsonSettings });
+  }
   if (!phone || Number(phone.eCarrierId) !== CARRIER_TYCHRON || !phone.jsonSettings?.apiToken) {
     throw Object.assign(new Error('No Tychron API token for this number — set it in /admin → Tychron setup'), { notSent: true });
   }

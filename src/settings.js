@@ -33,6 +33,9 @@ const SETTING_KEYS = [
   // EchoBeat: one Tychron token for every number that has no carrier
   // application row of its own.
   'TYCHRON_API_TOKEN',
+  // EchoBeat: the client numbers that send and receive through Bandwidth
+  // rather than Tychron (comma-separated, 10 or 11 digits).
+  'ECHOBEAT_BANDWIDTH_NUMBERS',
   // EchoBeat spam check: starting values; /admin can override them.
   'GEMINI_API_KEY',
   'SPAM_CHECK_MODEL',
