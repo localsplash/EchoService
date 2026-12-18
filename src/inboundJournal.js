@@ -11,6 +11,8 @@
  *   stored    processed and in the database                        (final)
  *   ignored   acknowledged but not storable: not JSON, an unknown
  *             payload type, no message id. Kept here to be read.    (final)
+ *   call      a Tychron call detail record (type "cdr"): a summary of a
+ *             phone call, not a message. Kept here, counted apart.  (final)
  *   rejected  failed webhook authentication. Kept, never processed
  *             unless an operator replays it explicitly.             (final)
  *   error     processing failed (database down, disk fault). The
@@ -41,7 +43,7 @@ const RECENT = 50;
 const pending = new Map();
 /** Same shape, for entries that failed authentication. */
 const rejected = new Map();
-const counts = { received: 0, stored: 0, ignored: 0, rejected: 0, error: 0 };
+const counts = { received: 0, stored: 0, ignored: 0, rejected: 0, error: 0, call: 0 };
 const recentProblems = [];
 let fault = null;
 
@@ -97,7 +99,7 @@ function setOutcome(id, status, via = 'webhook') {
     recentProblems.push({ id, at: new Date().toISOString(), route: entry?.route || null, status });
     if (recentProblems.length > RECENT) recentProblems.splice(0, recentProblems.length - RECENT);
   }
-  if (which === 'stored' || which === 'ignored') {
+  if (which === 'stored' || which === 'ignored' || which === 'call') {
     pending.delete(id);
     rejected.delete(id);
   } else if (which === 'rejected') {
@@ -180,7 +182,7 @@ function loadFromDisk() {
           const where = { file, offset, length, at: Date.parse(at) || 0, route, failed: true };
           const status = final.get(id);
           if (status === 'rejected') rejected.set(id, where);
-          else if (status !== 'stored' && status !== 'ignored') pending.set(id, where);
+          else if (status !== 'stored' && status !== 'ignored' && status !== 'call') pending.set(id, where);
         }
         offset = end + 1;
       }

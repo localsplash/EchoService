@@ -53,7 +53,7 @@ differs from `main` in three ways; everything else below still applies.
   as before.
 - **Forwarding.** Each inbound message to a client number is announced once,
   by SMS from the tracking number to the client's `forward_to_number`:
-  `Local Splash lead: View or reply at https://Echobeat.localsplash.com/<10-digit tracking number>`
+  `Local Splash lead: View or reply at https://echobeat.localsplash.com/<10-digit tracking number>`
   ([`src/forwarder.js`](src/forwarder.js)). Never for spam: a flagged sender
   or a spam verdict stops it, and while the spam check is active a message
   waits for its verdict. Unlisted numbers, the client's own phone, messages
@@ -65,7 +65,7 @@ differs from `main` in three ways; everything else below still applies.
   volume mounted read-only). Mode `off` (default), `dry-run` or `on` is set in
   `/admin`: `GET`/`PUT /api/echobeat/forwarding`,
   `POST /api/echobeat/forwarding/:messageId/retry`. The link's base is
-  `ECHOBEAT_LINK_BASE` (default `https://Echobeat.localsplash.com`).
+  `ECHOBEAT_LINK_BASE` (default `https://echobeat.localsplash.com`).
 - **The legacy callback address.** `POST /Messaging/WebhookHandlers/MobileMessages`
   takes SMS and MMS alike and tells them apart from the payload (`kind` for
   MMS, `type` for SMS). It is the address Tychron already posts to on

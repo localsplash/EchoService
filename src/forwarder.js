@@ -4,7 +4,7 @@
  * EchoBeat: forwarding. Each inbound message to a client number is announced
  * once, by SMS from that tracking number to the client's forward_to_number:
  *
- *   Local Splash lead: View or reply at https://Echobeat.localsplash.com/8022036436
+ *   Local Splash lead: View or reply at https://echobeat.localsplash.com/8022036436
  *
  * The message itself is never sent on: the client opens the link to read it.
  *
@@ -65,7 +65,7 @@ function clientsFile() {
 }
 
 function linkBase() {
-  return (process.env.ECHOBEAT_LINK_BASE || 'https://Echobeat.localsplash.com').trim().replace(/\/+$/, '');
+  return (process.env.ECHOBEAT_LINK_BASE || 'https://echobeat.localsplash.com').trim().replace(/\/+$/, '');
 }
 
 function isMissingTable(error) {

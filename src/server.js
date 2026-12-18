@@ -1397,6 +1397,11 @@ async function processTychronSmsWebhook(payload) {
     return { ok: true, updated: updated ? 1 : 0, lostEvents: updated ? 0 : 1 };
   }
 
+  // A call detail record: Tychron's summary of a phone call on the number,
+  // posted to the same address as texts. EchoBeat does not handle calls; it
+  // acknowledges the record, keeps it in the journal, and counts it as a call.
+  if (type === 'cdr') return { ok: true, call: 1 };
+
   return { ok: false, error: `unknown sms payload type "${type}"` };
 }
 
@@ -1558,6 +1563,7 @@ app.post(['/v1/bandwidth/status', LEGACY_BANDWIDTH_STATUS_PATH], watchBandwidth,
 app.post('/v1/tychron/sms', watchTychron, requireWebhookBasicAuth('TYCHRON'), async (req, res) => {
   try {
     const result = await processTychronSmsWebhook(req.body);
+    if (result.call) res.locals.journalStatus = 'call';
     if (!result.ok) {
       console.warn(`[webhook:tychron:sms] ${result.error} — acknowledging, a retry would not help`);
       res.locals.journalStatus = `ignored: ${result.error}`;
@@ -1605,6 +1611,7 @@ async function processTychronWebhook(payload) {
 app.post(LEGACY_TYCHRON_PATH, watchTychron, requireWebhookBasicAuth('TYCHRON'), async (req, res) => {
   try {
     const result = await processTychronWebhook(req.body);
+    if (result.call) res.locals.journalStatus = 'call';
     if (!result.ok) {
       console.warn(`[webhook:tychron:legacy] ${result.error} — acknowledging, a retry would not help`);
       res.locals.journalStatus = `ignored: ${result.error}`;
@@ -1664,7 +1671,7 @@ async function replayJournal({ includeRejected = false, minAgeMs } = {}) {
             ? await processTychronSmsWebhook(payload)
             : await processTychronWebhook(payload);
         if (result.ok) {
-          journal.setOutcome(entry.id, 'stored', 'replay');
+          journal.setOutcome(entry.id, result.call ? 'call' : 'stored', 'replay');
           summary.stored += 1;
         } else {
           journal.setOutcome(entry.id, `ignored: ${result.error}`, 'replay');

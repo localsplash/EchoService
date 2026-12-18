@@ -76,13 +76,15 @@ test('EchoBeat: starts from the environment and journals every Tychron webhook b
   assert.equal((await post(legacy, sms, { Authorization: basic('ty-user:ty-pass') })).status, 503);
   assert.equal((await post(legacy.toLowerCase(), JSON.stringify({ kind: 'mms_forward_req', id: 'mms-1', from: '+12025550100', to: ['+12025550199'], data: {} }), { Authorization: basic('ty-user:ty-pass') })).status, 503);
   assert.equal((await post(legacy, '{"neither":true}', { Authorization: basic('ty-user:ty-pass') })).status, 204);
+  // A call detail record is a call, not a message: acknowledged, kept, counted apart.
+  assert.equal((await post(legacy, JSON.stringify({ type: 'cdr', id: 'call-1' }), { Authorization: basic('ty-user:ty-pass') })).status, 204);
   assert.equal((await post(legacy, sms)).status, 401);
   assert.equal((await post('/Messaging/WebhookHandlers/Other', sms)).status, 403);
   const later = await readLines(path.join(dir, journalFile));
-  assert.equal(later.length, 8);
+  assert.equal(later.length, 9);
   const laterOutcomes = new Map((await readLines(path.join(dir, 'outcomes.ndjson'))).map((row) => [row.id, row.status]));
   assert.deepEqual(later.slice(4).map((entry) => laterOutcomes.get(entry.id)), [
-    'error: HTTP 503', 'error: HTTP 503', 'ignored: payload has neither a type nor a kind', 'rejected',
+    'error: HTTP 503', 'error: HTTP 503', 'ignored: payload has neither a type nor a kind', 'call', 'rejected',
   ]);
 
   // The private API, journal status included, stays closed to an untrusted caller.
