@@ -66,6 +66,25 @@ differs from `main` in three ways; everything else below still applies.
   `/admin`: `GET`/`PUT /api/echobeat/forwarding`,
   `POST /api/echobeat/forwarding/:messageId/retry`. The link's base is
   `ECHOBEAT_LINK_BASE` (default `https://echobeat.localsplash.com`).
+- **Duda website form submissions.** Duda's `CONTACT_FORM_SENT_V2` webhook
+  posts to `POST /v1/duda/form-submissions/<DUDA_WEBHOOK_SECRET>` (the secret
+  path segment is the authentication; Duda cannot send credentials). Each
+  payload is stored as received in `echobeat_tbl_FormFill` and answered `200`
+  (`503` if it cannot be stored, so Duda retries and keeps a dead letter).
+  A 15-second sweep ([`src/dudaForms.js`](src/dudaForms.js)) then looks up
+  the site's own contact number in its Duda content library (with
+  `DUDA_API_USER`/`DUDA_API_PASSWORD`, cached per site), matches it to a
+  tracking number on the client list, runs the message text through the same
+  spam check as SMS, and texts a lead that is not spam once, from the tracking
+  number to the client's `forward_to_number`, through the same send as
+  forwarding: `Local Splash: You have a new lead from your website:` then
+  `Name:`, `Phone:`, `Email:` and `Message:` lines, each only when present
+  (nothing at all is sent when none is). Claiming, retries, the 24-hour
+  window and the Off / Dry run / On mode (`formfill.mode`, separate from
+  forwarding's) follow forwarding's rules. `GET`/`PUT /api/echobeat/formfills`
+  and `POST /api/echobeat/formfills/:id/retry` serve EchoWeb's **Form fills**
+  tab. It shares nothing with the carrier webhooks, the journal or the SMS
+  tables.
 - **The legacy callback address.** `POST /Messaging/WebhookHandlers/MobileMessages`
   takes SMS and MMS alike and tells them apart from the payload (`kind` for
   MMS, `type` for SMS). It is the address Tychron already posts to on

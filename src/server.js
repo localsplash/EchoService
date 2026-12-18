@@ -41,6 +41,7 @@ const journal = require('./inboundJournal');
 const { fitImageForMms, fitForBandwidth } = require('./mmsImage');
 const spamCheck = require('./spamCheck');
 const forwarder = require('./forwarder');
+const dudaForms = require('./dudaForms');
 const {
   loadPolicy,
   policyState,
@@ -713,6 +714,8 @@ mountPolicy(app);
  *     the gate the inbound message path would close permanently. They keep
  *     basic auth, and webhookWatch records every call including the refused
  *     ones, so a carrier going quiet stays visible.
+ *   - `/v1/duda/form-submissions/<secret>` — Duda's form-submission webhook
+ *     (dudaForms.js). The secret in the path is its authentication.
  *   - `/ping` — the container HEALTHCHECK, and the one thing that should still
  *     answer when nothing else can. It reveals nothing.
  *   - `/api/policy` — the way out of a failed load, gated in the same way.
@@ -723,6 +726,7 @@ mountPolicy(app);
  */
 const OPEN_TO_ANY_NETWORK = [
   /^\/v1\/(bandwidth|tychron)\//,
+  /^\/v1\/duda\/form-submissions\/[^/]+\/?$/,
   /^\/Messaging\/WebhookHandlers\/(MobileMessages|BandwidthMessages|BandwidthDeliveryReceipts)\/?$/i,
   /^\/ping$/,
   /^\/api\/policy/
@@ -1623,6 +1627,10 @@ app.post(LEGACY_TYCHRON_PATH, watchTychron, requireWebhookBasicAuth('TYCHRON'), 
   return res.sendStatus(204); // never a body: on SMS a body is sent to the customer
 });
 
+// ── EchoBeat: Duda website form submissions (dudaForms.js) ──────────────────
+// Its own route, table and sweep: nothing here touches the carrier webhooks.
+app.post('/v1/duda/form-submissions/:secret', (req, res) => dudaForms.receive(req, res));
+
 // ── EchoBeat: journal status and replay ─────────────────────────────────────
 
 let replaying = false;
@@ -1869,6 +1877,38 @@ app.post('/api/echobeat/forwarding/:messageId/retry', async (req, res, next) => 
   }
 });
 
+app.get('/api/echobeat/formfills', async (req, res, next) => {
+  try {
+    res.json(await dudaForms.describe({ limit: req.query.limit }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/echobeat/formfills', async (req, res, next) => {
+  try {
+    await dudaForms.saveSettings(req.body || {});
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    if (dudaForms.isMissingTable(error)) return res.status(503).json({ error: 'The EchoBeat tables have not been created yet' });
+    next(error);
+  }
+});
+
+app.post('/api/echobeat/formfills/:id/retry', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'id must be a number' });
+    const updated = await dudaForms.retry(id);
+    if (!updated) return res.status(409).json({ error: 'That form fill is not one that can be retried (sent, dry run, or already queued)' });
+    res.json({ ok: true });
+  } catch (error) {
+    if (dudaForms.isMissingTable(error)) return res.status(503).json({ error: 'The form-fill table has not been created yet' });
+    next(error);
+  }
+});
+
 app.post('/api/echobeat/replay', async (req, res, next) => {
   try {
     res.json(await replayJournal({ includeRejected: Boolean(req.body?.includeRejected), minAgeMs: 0 }));
@@ -1898,6 +1938,14 @@ async function main() {
     // Forwarding acts on spam verdicts as soon as a sweep records them.
     spamCheck.start({ echoDb, environment: () => settings(), onSwept: () => forwarder.kick() });
     forwarder.start({ echoDb, send: sendForward, spamCheckActive: () => spamCheck.active() });
+    // Duda form fills reuse the client list, the spam check and the send, unchanged.
+    dudaForms.start({
+      echoDb,
+      send: sendForward,
+      spamCheckActive: () => spamCheck.active(),
+      classify: (text) => spamCheck.test(text),
+      clients: () => forwarder.loadClients(),
+    });
     // Keeps webhook authentication in step with /admin within 15 seconds.
     loadTychronAdmin();
     setInterval(loadTychronAdmin, 15_000).unref();

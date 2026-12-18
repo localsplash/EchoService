@@ -74,10 +74,14 @@ test('real service starts from PlatformConfig without SQL settings and applies s
     const response = await fetch(origin + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 401, path);
   }
-  for (const path of ['/webhooks/bandwidth/inbound', '/webhooks/tychron/sms', '/v1/unrelated/action', '/api/carrier-applications']) {
+  for (const path of ['/webhooks/bandwidth/inbound', '/webhooks/tychron/sms', '/v1/unrelated/action', '/api/carrier-applications',
+    '/v1/duda/form-submissions', '/v1/duda/other/x', '/api/echobeat/formfills']) {
     const response = await fetch(origin + path, { method: 'POST' });
     assert.equal(response.status, 403, path);
   }
+  // Duda's webhook is reachable from outside; with no secret configured it stores nothing.
+  const duda = await fetch(`${origin}/v1/duda/form-submissions/anything`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(duda.status, 503);
   const denied = await fetch(`${origin}/v1/bandwidth/inbound`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[]' });
   assert.equal(denied.status, 401);
   const accepted = await fetch(`${origin}/v1/bandwidth/inbound`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Basic ${Buffer.from('BANDWIDTH-user:BANDWIDTH-pass').toString('base64')}` }, body: '[]' });
