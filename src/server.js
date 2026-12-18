@@ -65,6 +65,16 @@ const upload = multer({
  */
 const LEGACY_TYCHRON_PATH = '/Messaging/WebhookHandlers/MobileMessages';
 
+/**
+ * EchoBeat: the addresses Bandwidth's application already posts to, on the
+ * same legacy host. Inbound messages and delivery receipts arrive at one each,
+ * in Bandwidth's own payload (an array of events), and are handled exactly as
+ * /v1/bandwidth/{inbound,status}. Separate from the Tychron address on
+ * purpose: their own credentials, their own handler, nothing shared.
+ */
+const LEGACY_BANDWIDTH_INBOUND_PATH = '/Messaging/WebhookHandlers/BandwidthMessages';
+const LEGACY_BANDWIDTH_STATUS_PATH = '/Messaging/WebhookHandlers/BandwidthDeliveryReceipts';
+
 const app = express();
 const port = process.env.PORT || 8080;
 
@@ -639,9 +649,12 @@ app.use(helmet());
 // 1 MB was enough while every inbound attachment was a Bandwidth URL to
 // fetch later. Tychron delivers MMS media inline as base64 in the webhook
 // body, so the limit now has to cover the message itself.
-// EchoBeat: Tychron's webhooks are journalled to disk from the raw body before
-// anything else can refuse or lose them — see inboundJournal.js.
-app.use(['/v1/tychron', LEGACY_TYCHRON_PATH], journal.capture((req) => callerAddress(req)));
+// EchoBeat: Tychron's and Bandwidth's webhooks are journalled to disk from the
+// raw body before anything else can refuse or lose them — see inboundJournal.js.
+app.use(
+  ['/v1/tychron', LEGACY_TYCHRON_PATH, '/v1/bandwidth', LEGACY_BANDWIDTH_INBOUND_PATH, LEGACY_BANDWIDTH_STATUS_PATH],
+  journal.capture((req) => callerAddress(req))
+);
 app.use(express.json({ limit: '10mb' }));
 // Access lines go to the log viewer as a level of their own, and to stdout
 // exactly as before.
@@ -673,7 +686,12 @@ mountPolicy(app);
  * refused unless the caller is inside trustedCIDR. Before this, all of it was
  * readable by anyone who knew the hostname.
  */
-const OPEN_TO_ANY_NETWORK = [/^\/v1\/(bandwidth|tychron)\//, /^\/Messaging\/WebhookHandlers\/MobileMessages\/?$/i, /^\/ping$/, /^\/api\/policy/];
+const OPEN_TO_ANY_NETWORK = [
+  /^\/v1\/(bandwidth|tychron)\//,
+  /^\/Messaging\/WebhookHandlers\/(MobileMessages|BandwidthMessages|BandwidthDeliveryReceipts)\/?$/i,
+  /^\/ping$/,
+  /^\/api\/policy/
+];
 
 app.use((req, res, next) => {
   if (OPEN_TO_ANY_NETWORK.some((pattern) => pattern.test(req.path))) return next();
@@ -1136,6 +1154,9 @@ async function processBandwidthEvents(events) {
   let invalid = 0;
   let lostEvents = 0;
   let errors = 0;
+  // Faults that a redelivery could fix (the database, mostly), as opposed to
+  // events no retry will make storable. The route answers 503 when any occur.
+  let failed = 0;
 
   for (const raw of events) {
     try {
@@ -1158,7 +1179,9 @@ async function processBandwidthEvents(events) {
         const iMessageId = await insertMessage({
           sMessageId,
           bInbound: true,
-          iBusinessNumber: normalizeUs10(raw.message?.to ?? raw.to),
+          // The root `to` is the number this event was delivered to; message.to
+          // lists every recipient, so in a group MMS it is not this number.
+          iBusinessNumber: normalizeUs10(raw.to ?? raw.message?.to),
           iCustomerNumber: normalizeUs10(raw.message?.from),
           text: raw.message?.text ?? null,
           dtCreated: toMysqlDateTime3(raw.message?.time ?? raw.time),
@@ -1211,6 +1234,7 @@ async function processBandwidthEvents(events) {
         }
 
         stored += 1;
+        if (iMessageId) spamCheck.kick();
         continue;
       }
 
@@ -1226,11 +1250,14 @@ async function processBandwidthEvents(events) {
     } catch (error) {
       console.error('webhook processing failed', error, raw);
       if (String(error?.message || '').toLowerCase().includes('duplicate')) duplicates += 1;
-      else errors += 1;
+      else {
+        errors += 1;
+        failed += 1;
+      }
     }
   }
 
-  return { ok: true, stored, duplicates, invalid, lostEvents, errors };
+  return { ok: true, stored, duplicates, invalid, lostEvents, errors, failed };
 }
 
 // ── Tychron webhook processing ──────────────────────────────────────────────
@@ -1431,19 +1458,26 @@ const watchTychron = webhookWatch.watch('tychron', trustedProxies());
 const watchBandwidth = webhookWatch.watch('bandwidth', trustedProxies());
 
 
-app.post('/v1/bandwidth/inbound', watchBandwidth, requireWebhookBasicAuth('BANDWIDTH'), async (req, res) => {
+/**
+ * EchoBeat: a fault a redelivery could fix (the database) answers 503, so
+ * Bandwidth retries and the journal keeps the request for the replay timer.
+ * Before, such an event was counted and answered 200, and the message was
+ * gone. Events that can never be stored are still acknowledged.
+ */
+async function handleBandwidthWebhook(req, res) {
   if (!Array.isArray(req.body)) {
     return res.status(400).json({ ok: false, error: 'Payload must be an array' });
   }
-  return res.json(await processBandwidthEvents(req.body));
-});
+  const result = await processBandwidthEvents(req.body);
+  if (result.failed > 0) return res.status(503).json({ ...result, ok: false });
+  if (req.body.length > 0 && result.invalid === req.body.length) {
+    res.locals.journalStatus = 'ignored: no Bandwidth event with a message id and known type';
+  }
+  return res.json(result);
+}
 
-app.post('/v1/bandwidth/status', watchBandwidth, requireWebhookBasicAuth('BANDWIDTH'), async (req, res) => {
-  if (!Array.isArray(req.body)) {
-    return res.status(400).json({ ok: false, error: 'Payload must be an array' });
-  }
-  return res.json(await processBandwidthEvents(req.body));
-});
+app.post(['/v1/bandwidth/inbound', LEGACY_BANDWIDTH_INBOUND_PATH], watchBandwidth, requireWebhookBasicAuth('BANDWIDTH'), handleBandwidthWebhook);
+app.post(['/v1/bandwidth/status', LEGACY_BANDWIDTH_STATUS_PATH], watchBandwidth, requireWebhookBasicAuth('BANDWIDTH'), handleBandwidthWebhook);
 
 // ── Tychron webhooks ────────────────────────────────────────────────────────
 //
@@ -1523,6 +1557,9 @@ app.post(LEGACY_TYCHRON_PATH, watchTychron, requireWebhookBasicAuth('TYCHRON'), 
 
 let replaying = false;
 
+/** Journal routes that carry Bandwidth payloads: /v1/bandwidth/* and the two legacy addresses. */
+const BANDWIDTH_ROUTE = /^\/v1\/bandwidth\/|^\/Messaging\/WebhookHandlers\/Bandwidth(Messages|DeliveryReceipts)\/?(\?|$)/i;
+
 /**
  * Process journal entries that never reached the database. Runs on a timer
  * and on demand; `includeRejected` also takes entries that failed webhook
@@ -1545,6 +1582,19 @@ async function replayJournal({ includeRejected = false, minAgeMs } = {}) {
       }
       try {
         const route = entry.route || '';
+        if (BANDWIDTH_ROUTE.test(route)) {
+          // Bandwidth's own payload: never handed to the Tychron parser below.
+          if (!Array.isArray(payload)) {
+            journal.setOutcome(entry.id, 'ignored: Bandwidth payload is not an array', 'replay');
+            summary.ignored += 1;
+            continue;
+          }
+          const result = await processBandwidthEvents(payload);
+          if (result.failed > 0) throw new Error(`${result.failed} Bandwidth event(s) could not be stored`);
+          journal.setOutcome(entry.id, 'stored', 'replay');
+          summary.stored += 1;
+          continue;
+        }
         const result = /\/v1\/tychron\/mms(\?|$)/.test(route)
           ? await processTychronMmsWebhook(payload)
           : /\/v1\/tychron\/sms(\?|$)/.test(route)

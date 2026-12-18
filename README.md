@@ -67,6 +67,19 @@ differs from `main` in three ways; everything else below still applies.
   MMS, `type` for SMS). It is the address Tychron already posts to on
   `mobileapi.localsplash.com`, so routing that one path here needs no change
   in Tychron. It is journalled and authenticated exactly as `/v1/tychron/*`.
+- **Bandwidth at its legacy addresses.**
+  `POST /Messaging/WebhookHandlers/BandwidthMessages` (inbound) and
+  `/BandwidthDeliveryReceipts` (status) are what Bandwidth's application
+  already posts to on `mobileapi.localsplash.com`. They run the same handler
+  as `/v1/bandwidth/{inbound,status}`, behind Bandwidth's own pair
+  (`BANDWIDTH_WEBHOOK_BASIC_USER/PASS`, never Tychron's). All four are
+  journalled like Tychron's. A database fault answers `503`, so Bandwidth
+  redelivers and the journal replay retries, where it used to be answered
+  `200` and lost. Replay sends these entries to the Bandwidth handler only.
+  `BANDWIDTH_ACCOUNT_ID`, `_API_TOKEN`, `_API_SECRET` and `_APPLICATION_ID`
+  are used to download inbound MMS media. Outbound for a number goes through
+  Bandwidth only once that number is assigned to a Bandwidth carrier
+  application; until then it sends through Tychron as before.
 - **One Tychron setup, editable.** A number with no carrier application row
   sends through Tychron with one shared API token, so the client numbers need
   no per-number setup to reply. The token, the callback user/password and
