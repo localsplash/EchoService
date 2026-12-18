@@ -39,6 +39,7 @@ const logbook = require('./logbook');
 const webhookWatch = require('./webhookWatch');
 const journal = require('./inboundJournal');
 const { fitImageForMms } = require('./mmsImage');
+const spamCheck = require('./spamCheck');
 const {
   loadPolicy,
   policyState,
@@ -170,9 +171,29 @@ async function setMessageEventByExternalMessageId(params) {
   return Boolean(resultRow?.updated);
 }
 
+/**
+ * EchoBeat: each conversation carries `spam` (1 when its sender is flagged for
+ * this client number). Without the EchoBeat tables the list is as on main.
+ */
 async function listConversations(iBusinessNumber) {
-  const [rows] = await echoDb().query(
-    `SELECT
+  try {
+    const [rows] = await echoDb().query(
+      `SELECT c.*, COALESCE(s.bSpam, 0) AS spam
+         FROM (${CONVERSATIONS_SQL}) c
+         LEFT JOIN echobeat_tbl_SpamNumber s
+           ON s.iBusinessNumber = ? AND s.iCustomerNumber = c.iCustomerNumber
+        ORDER BY c.lastAt DESC`,
+      [iBusinessNumber, iBusinessNumber]
+    );
+    return rows || [];
+  } catch (error) {
+    if (!spamCheck.isMissingTable(error)) throw error;
+  }
+  const [rows] = await echoDb().query(`${CONVERSATIONS_SQL} ORDER BY lastAt DESC`, [iBusinessNumber]);
+  return rows || [];
+}
+
+const CONVERSATIONS_SQL = `SELECT
         m.iCustomerNumber,
         MAX(m.dtCreated) AS lastAt,
         SUBSTRING_INDEX(GROUP_CONCAT(COALESCE(m.text, '') ORDER BY m.dtCreated DESC SEPARATOR '\n'), '\n', 1) AS lastText,
@@ -180,12 +201,7 @@ async function listConversations(iBusinessNumber) {
         SUM(CASE WHEN m.bInbound = 1 AND m.bIsRead = 0 THEN 1 ELSE 0 END) AS unreadCount
       FROM sms_tbl_Message m
       WHERE m.iBusinessNumber = ?
-      GROUP BY m.iCustomerNumber
-      ORDER BY lastAt DESC`,
-    [iBusinessNumber]
-  );
-  return rows || [];
-}
+      GROUP BY m.iCustomerNumber`;
 
 async function getConversationMessages(iBusinessNumber, iCustomerNumber) {
   // The carrier's reason for a failed send lives on the message-failed event
@@ -1248,6 +1264,7 @@ async function processTychronSmsWebhook(payload) {
       eMessageEventTypeID: 1
     });
     console.log(`[webhook:tychron:sms] stored inbound ${payload.id}`);
+    spamCheck.kick();
     return { ok: true, stored: 1 };
   }
 
@@ -1343,6 +1360,7 @@ async function processTychronMmsWebhook(payload) {
     }
 
     console.log(`[webhook:tychron:mms] stored inbound ${payload.id} with ${stored}/${attachments.length} attachment(s)`);
+    spamCheck.kick();
     return { ok: true, stored: 1, media: stored };
   }
 
@@ -1601,6 +1619,53 @@ app.put('/api/echobeat/tychron', async (req, res, next) => {
   }
 });
 
+// ── EchoBeat: spam ──────────────────────────────────────────────────────────
+
+/** A person's decision on a sender: {"spam": true | false | null}. */
+app.post('/api/conversations/:customer/spam', async (req, res, next) => {
+  try {
+    const business = normalizeUs10(req.body?.businessNumber ?? req.query.businessNumber);
+    const customer = normalizeUs10(req.params.customer);
+    if (!business || !customer) return res.status(400).json({ error: 'businessNumber and customer required' });
+    const spam = req.body?.spam;
+    if (spam !== true && spam !== false && spam !== null) return res.status(400).json({ error: 'spam must be true, false or null' });
+    const row = await spamCheck.setNumber(business, customer, spam);
+    console.log(`[spam] ${customer} for ${business} set to ${spam} by a person`);
+    res.json({ ok: true, spam: row ? Number(row.bSpam) : null });
+  } catch (error) {
+    if (spamCheck.isMissingTable(error)) return res.status(503).json({ error: 'The spam tables have not been created yet' });
+    next(error);
+  }
+});
+
+app.get('/api/echobeat/spam', async (_req, res, next) => {
+  try {
+    res.json(await spamCheck.describe());
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/echobeat/spam', async (req, res, next) => {
+  try {
+    await spamCheck.saveSettings(req.body || {});
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    if (spamCheck.isMissingTable(error)) return res.status(503).json({ error: 'The spam tables have not been created yet' });
+    next(error);
+  }
+});
+
+/** Try the saved key and model on a sample message; nothing is recorded. */
+app.post('/api/echobeat/spam/test', async (req, res) => {
+  try {
+    res.json({ ok: true, verdict: await spamCheck.test(req.body?.text) });
+  } catch (error) {
+    res.status(error.status === 400 ? 400 : 502).json({ ok: false, error: error.message });
+  }
+});
+
 app.post('/api/echobeat/replay', async (req, res, next) => {
   try {
     res.json(await replayJournal({ includeRejected: Boolean(req.body?.includeRejected), minAgeMs: 0 }));
@@ -1627,6 +1692,7 @@ async function main() {
   const { base, table } = envSource() ? { base: 'process environment', table: 'EchoBeat' } : sourceNames();
   journal.loadFromDisk();
   if (envSource()) {
+    spamCheck.start({ echoDb, environment: () => settings() });
     // Keeps webhook authentication in step with /admin within 15 seconds.
     loadTychronAdmin();
     setInterval(loadTychronAdmin, 15_000).unref();

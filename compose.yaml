@@ -76,6 +76,9 @@ services:
       TYCHRON_WEBHOOK_BASIC_PASS: ${TYCHRON_WEBHOOK_BASIC_PASS-}
       # The one Tychron API token every number sends with.
       TYCHRON_API_TOKEN: ${TYCHRON_API_TOKEN-}
+      # Spam check: starting values; /admin → Spam check can override them.
+      GEMINI_API_KEY: ${GEMINI_API_KEY-}
+      SPAM_CHECK_MODEL: ${SPAM_CHECK_MODEL-}
       # Deployment network policy, not a setting. With a reverse proxy in
       # front, leave this at the loopback default so X-Forwarded-For is
       # ignored and no public request can be taken for a trusted one.

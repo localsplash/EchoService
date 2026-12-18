@@ -32,6 +32,21 @@ differs from `main` in three ways; everything else below still applies.
   ([`src/mmsImage.js`](src/mmsImage.js)); the stored copy is the one sent.
   Smaller images, animated GIFs and non-images are sent unchanged, and a
   non-image that is too large is still refused with a clear message.
+- **Spam check.** Each inbound message with text is judged once by Gemini
+  ([`src/spamCheck.js`](src/spamCheck.js), prompt in
+  [`src/spamPrompt.js`](src/spamPrompt.js)) with enum output, so the answer
+  is exactly `0` or `1`. It runs after the message is stored, on a 30-second
+  sweep plus a nudge on arrival, never on the webhook path. A `1` flags the
+  sender for that client number (`echobeat_tbl_SpamNumber`), and messages from
+  a flagged sender are not sent to the model again. A person's "not spam"
+  exempts the sender permanently; the model never overrides it. Errors are
+  retried; after five a message is recorded as unjudged and stays in the
+  inbox. Conversations carry `spam` in `GET /api/conversations`;
+  `POST /api/conversations/:customer/spam` (`{"spam": true|false|null}`) and
+  `GET`/`PUT /api/echobeat/spam`, `POST /api/echobeat/spam/test` serve EchoWeb.
+  The tables are in [`db/echobeat`](db/echobeat), applied by EchoWeb's
+  `deploy/echobeat` `echobeat-migrate` job; without them the service behaves
+  as before.
 - **The legacy callback address.** `POST /Messaging/WebhookHandlers/MobileMessages`
   takes SMS and MMS alike and tells them apart from the payload (`kind` for
   MMS, `type` for SMS). It is the address Tychron already posts to on
