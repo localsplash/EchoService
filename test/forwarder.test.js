@@ -7,7 +7,7 @@ const client = { businessName: 'Acme Roofing', trackingNumber: '18022036436', fo
 const message = (spam = {}) => ({ iMessageId: 1, iBusinessNumber: 8022036436, iCustomerNumber: 2025550100, judged: 0, verdict: null, senderSpam: null, ...spam });
 
 test('the alert names only the 10-digit tracking number in the link', () => {
-  assert.equal(alertText(8022036436), 'Local Splash lead: View or reply at https://Echobeat.localsplash.com/8022036436');
+  assert.equal(alertText(8022036436), 'Local Splash lead: View or reply at https://echobeat.localsplash.com/8022036436');
   assert.equal(alertText('18022036436', 'https://example.test'), 'Local Splash lead: View or reply at https://example.test/8022036436');
 });
 
@@ -114,7 +114,7 @@ test('a sweep claims before it sends, sends once, and records the result', async
   await forwarder.sweep();
   assert.deepEqual(log, [
     ['claim', 1],
-    ['send', 8025550111, 'Local Splash lead: View or reply at https://Echobeat.localsplash.com/8022036436'],
+    ['send', 8025550111, 'Local Splash lead: View or reply at https://echobeat.localsplash.com/8022036436'],
     ['set', 1, 'sent', 'ty-1'],
   ]);
   assert.equal(forwards.size, 1, 'spam and unjudged messages get no row');
