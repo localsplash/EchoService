@@ -40,6 +40,8 @@ let envSettings = () => ({});
 let tablesMissing = false;
 let sweeping = false;
 let kickTimer = null;
+/** Called after every sweep, so forwarding can act on fresh verdicts. */
+let afterSweep = () => {};
 const attempts = new Map();
 const status = {
   lastRunAt: null,
@@ -211,7 +213,18 @@ async function sweep() {
     }
   } finally {
     sweeping = false;
+    try { afterSweep(); } catch { /* never the sweep's problem */ }
   }
+}
+
+/**
+ * Whether new messages are being judged: on, with a key, and the tables
+ * present. Forwarding waits for a verdict only while this is true.
+ */
+async function active() {
+  if (!db) return false;
+  const settings = await readSettings();
+  return settings.enabled && !tablesMissing;
 }
 
 /** A message just arrived: judge it soon rather than at the next sweep. */
@@ -221,9 +234,10 @@ function kick() {
   kickTimer.unref?.();
 }
 
-function start({ echoDb, environment }) {
+function start({ echoDb, environment, onSwept }) {
   db = echoDb;
   envSettings = environment;
+  if (onSwept) afterSweep = onSwept;
   setInterval(() => {
     // Recheck for the tables now and then, in case the job ran after start.
     if (tablesMissing && Math.random() > 0.1) return;
@@ -290,4 +304,4 @@ async function test(sample) {
     { apiKey: settings.apiKey.value, model: settings.model.value, baseUrl: settings.baseUrl });
 }
 
-module.exports = { start, kick, sweep, classify, setNumber, describe, saveSettings, test, isMissingTable, DEFAULT_MODEL };
+module.exports = { start, kick, sweep, active, classify, setNumber, describe, saveSettings, test, isMissingTable, DEFAULT_MODEL };

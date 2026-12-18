@@ -47,6 +47,21 @@ differs from `main` in three ways; everything else below still applies.
   The tables are in [`db/echobeat`](db/echobeat), applied by EchoWeb's
   `deploy/echobeat` `echobeat-migrate` job; without them the service behaves
   as before.
+- **Forwarding.** Each inbound message to a client number is announced once,
+  by SMS from the tracking number to the client's `forward_to_number`:
+  `Local Splash lead: View or reply at https://Echobeat.localsplash.com/<10-digit tracking number>`
+  ([`src/forwarder.js`](src/forwarder.js)). Never for spam: a flagged sender
+  or a spam verdict stops it, and while the spam check is active a message
+  waits for its verdict. Unlisted numbers, the client's own phone, messages
+  over 24 hours old and messages that arrived while forwarding was off are not
+  announced. Each forward is a row in `echobeat_tbl_Forward`, written before
+  the send, so none is sent twice; delivery reports for forwards update it.
+  The client list is EchoWeb's `clients.json`, read from
+  `ECHOBEAT_CLIENTS_JSON` (default `/clients/clients.json`, EchoWeb's data
+  volume mounted read-only). Mode `off` (default), `dry-run` or `on` is set in
+  `/admin`: `GET`/`PUT /api/echobeat/forwarding`,
+  `POST /api/echobeat/forwarding/:messageId/retry`. The link's base is
+  `ECHOBEAT_LINK_BASE` (default `https://Echobeat.localsplash.com`).
 - **The legacy callback address.** `POST /Messaging/WebhookHandlers/MobileMessages`
   takes SMS and MMS alike and tells them apart from the payload (`kind` for
   MMS, `type` for SMS). It is the address Tychron already posts to on
