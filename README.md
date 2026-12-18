@@ -25,6 +25,13 @@ differs from `main` in three ways; everything else below still applies.
   `GET /api/echobeat/inbound` reports journal and webhook counters;
   `POST /api/echobeat/replay` (`{"includeRejected":true}` to include calls that
   failed authentication) processes outstanding entries now. Both are private.
+- **MMS images are shrunk to fit Tychron.** Tychron refuses a part over 2 MB
+  once base64-encoded (about 1.5 MB of file), while the composer accepts up to
+  3.5 MB. Before a Tychron send, an image over 600 KB is re-encoded as JPEG
+  (orientation applied, at most 1600 px, lower quality and size if needed)
+  ([`src/mmsImage.js`](src/mmsImage.js)); the stored copy is the one sent.
+  Smaller images, animated GIFs and non-images are sent unchanged, and a
+  non-image that is too large is still refused with a clear message.
 - **The legacy callback address.** `POST /Messaging/WebhookHandlers/MobileMessages`
   takes SMS and MMS alike and tells them apart from the payload (`kind` for
   MMS, `type` for SMS). It is the address Tychron already posts to on
