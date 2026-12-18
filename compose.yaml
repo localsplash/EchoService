@@ -96,6 +96,12 @@ services:
       SPAM_CHECK_MODEL: ${SPAM_CHECK_MODEL-}
       # Forwarding: the address in each alert, before the tracking number.
       ECHOBEAT_LINK_BASE: ${ECHOBEAT_LINK_BASE:-https://echobeat.localsplash.com}
+      # Duda form submissions: the secret path segment of Duda's webhook URL
+      # (/v1/duda/form-submissions/<secret>), and the Duda API account used to
+      # read each site's contact number. Blank secret: the webhook answers 503.
+      DUDA_WEBHOOK_SECRET: ${DUDA_WEBHOOK_SECRET-}
+      DUDA_API_USER: ${DUDA_API_USER-}
+      DUDA_API_PASSWORD: ${DUDA_API_PASSWORD-}
       # Deployment network policy, not a setting. With a reverse proxy in
       # front, leave this at the loopback default so X-Forwarded-For is
       # ignored and no public request can be taken for a trusted one.
