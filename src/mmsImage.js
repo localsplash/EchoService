@@ -72,4 +72,37 @@ async function fitImageForMms(attachment, targetBytes = TARGET_BYTES) {
   };
 }
 
-module.exports = { fitImageForMms, TARGET_BYTES };
+/**
+ * Bandwidth: carriers commonly refuse an MMS over about 1 MB in total, which
+ * Bandwidth reports as `rejected-message-size-limit-exceeded` (4411) after
+ * the send. Bandwidth carries the files as they are uploaded, so the whole
+ * message has to fit before it goes.
+ */
+const BANDWIDTH_MESSAGE_BYTES = 1000 * 1024;
+
+/**
+ * Fit every attachment of one Bandwidth message within BANDWIDTH_MESSAGE_BYTES.
+ * Each image gets an equal share (at most TARGET_BYTES) and is shrunk as for
+ * Tychron; anything that cannot be shrunk counts as it is. Throws, with
+ * `notSent`, when the message still does not fit, so nothing is sent that a
+ * carrier would refuse.
+ *
+ * @param {Array<{ buffer: Buffer, contentType: string, displayName: string }>} attachments
+ */
+async function fitForBandwidth(attachments) {
+  if (!attachments.length) return [];
+  const share = Math.min(TARGET_BYTES, Math.floor(BANDWIDTH_MESSAGE_BYTES / attachments.length));
+  const fitted = [];
+  for (const attachment of attachments) fitted.push(await fitImageForMms(attachment, share));
+  const total = fitted.reduce((sum, item) => sum + item.buffer.length, 0);
+  if (total > BANDWIDTH_MESSAGE_BYTES) {
+    const sizes = fitted.map((item) => `${item.displayName} ${Math.round(item.buffer.length / 1024)} KB`).join(', ');
+    throw Object.assign(
+      new Error(`Attachments too large to send: ${Math.round(total / 1024)} KB in total (${sizes}); carriers accept about ${Math.round(BANDWIDTH_MESSAGE_BYTES / 1024)} KB per message. Send fewer or smaller files.`),
+      { notSent: true }
+    );
+  }
+  return fitted;
+}
+
+module.exports = { fitImageForMms, fitForBandwidth, TARGET_BYTES, BANDWIDTH_MESSAGE_BYTES };

@@ -32,6 +32,10 @@ differs from `main` in three ways; everything else below still applies.
   ([`src/mmsImage.js`](src/mmsImage.js)); the stored copy is the one sent.
   Smaller images, animated GIFs and non-images are sent unchanged, and a
   non-image that is too large is still refused with a clear message.
+  Bandwidth sends attachments as uploaded and carriers refuse an MMS over
+  about 1 MB (error 4411), so a Bandwidth message is fitted as a whole: each
+  image gets an equal share of 1 MB (at most 600 KB) and is shrunk the same
+  way, and a message that still does not fit is refused before sending.
 - **Spam check.** Each inbound message with text is judged once by Gemini
   ([`src/spamCheck.js`](src/spamCheck.js), prompt in
   [`src/spamPrompt.js`](src/spamPrompt.js)) with enum output, so the answer
