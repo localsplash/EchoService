@@ -77,9 +77,14 @@ differs from `main` in three ways; everything else below still applies.
   redelivers and the journal replay retries, where it used to be answered
   `200` and lost. Replay sends these entries to the Bandwidth handler only.
   `BANDWIDTH_ACCOUNT_ID`, `_API_TOKEN`, `_API_SECRET` and `_APPLICATION_ID`
-  are used to download inbound MMS media. Outbound for a number goes through
-  Bandwidth only once that number is assigned to a Bandwidth carrier
-  application; until then it sends through Tychron as before.
+  are used to download inbound MMS media, and to send for the numbers in
+  `ECHOBEAT_BANDWIDTH_NUMBERS` (compose default: 18776356225, 19512214111).
+  Those numbers reply, and announce forwards, through the existing Bandwidth
+  flow; every other number without a carrier application row still sends
+  through Tychron. Bandwidth delivery receipts for forwards update
+  `echobeat_tbl_Forward`. `GET /api/echobeat/bandwidth` (private) reports the
+  numbers, which account values are set (never the values) and when
+  Bandwidth last called.
 - **One Tychron setup, editable.** A number with no carrier application row
   sends through Tychron with one shared API token, so the client numbers need
   no per-number setup to reply. The token, the callback user/password and
