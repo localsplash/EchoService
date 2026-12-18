@@ -76,6 +76,18 @@ services:
       TYCHRON_WEBHOOK_BASIC_PASS: ${TYCHRON_WEBHOOK_BASIC_PASS-}
       # The one Tychron API token every number sends with.
       TYCHRON_API_TOKEN: ${TYCHRON_API_TOKEN-}
+      # Basic auth Bandwidth presents on its callbacks: the legacy
+      # /Messaging/WebhookHandlers/Bandwidth{Messages,DeliveryReceipts} and
+      # /v1/bandwidth/{inbound,status}. Separate from Tychron's pair. Both
+      # blank leaves those callbacks unauthenticated.
+      BANDWIDTH_WEBHOOK_BASIC_USER: ${BANDWIDTH_WEBHOOK_BASIC_USER-}
+      BANDWIDTH_WEBHOOK_BASIC_PASS: ${BANDWIDTH_WEBHOOK_BASIC_PASS-}
+      # Bandwidth API account: used to download inbound MMS media (and to send,
+      # for numbers assigned to Bandwidth).
+      BANDWIDTH_ACCOUNT_ID: ${BANDWIDTH_ACCOUNT_ID-}
+      BANDWIDTH_API_TOKEN: ${BANDWIDTH_API_TOKEN-}
+      BANDWIDTH_API_SECRET: ${BANDWIDTH_API_SECRET-}
+      BANDWIDTH_APPLICATION_ID: ${BANDWIDTH_APPLICATION_ID-}
       # Spam check: starting values; /admin → Spam check can override them.
       GEMINI_API_KEY: ${GEMINI_API_KEY-}
       SPAM_CHECK_MODEL: ${SPAM_CHECK_MODEL-}
