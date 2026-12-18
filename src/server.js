@@ -40,6 +40,7 @@ const webhookWatch = require('./webhookWatch');
 const journal = require('./inboundJournal');
 const { fitImageForMms } = require('./mmsImage');
 const spamCheck = require('./spamCheck');
+const forwarder = require('./forwarder');
 const {
   loadPolicy,
   policyState,
@@ -1265,6 +1266,7 @@ async function processTychronSmsWebhook(payload) {
     });
     console.log(`[webhook:tychron:sms] stored inbound ${payload.id}`);
     spamCheck.kick();
+    forwarder.kick();
     return { ok: true, stored: 1 };
   }
 
@@ -1296,6 +1298,11 @@ async function processTychronSmsWebhook(payload) {
       }
     }
 
+    // EchoBeat: the report may be for a forward, which is not a message.
+    if (!updated && await forwarder.report(referencedId, eMessageEventTypeID, event.description)) {
+      console.log(`[webhook:tychron:sms] report for forward ${referencedId}: ${event.description}`);
+      return { ok: true, updated: 1, lostEvents: 0 };
+    }
     if (!updated) console.warn(`[webhook:tychron:sms] no message matches ${referencedId}`);
     return { ok: true, updated: updated ? 1 : 0, lostEvents: updated ? 0 : 1 };
   }
@@ -1361,6 +1368,7 @@ async function processTychronMmsWebhook(payload) {
 
     console.log(`[webhook:tychron:mms] stored inbound ${payload.id} with ${stored}/${attachments.length} attachment(s)`);
     spamCheck.kick();
+    forwarder.kick();
     return { ok: true, stored: 1, media: stored };
   }
 
@@ -1666,6 +1674,58 @@ app.post('/api/echobeat/spam/test', async (req, res) => {
   }
 });
 
+// ── EchoBeat: forwarding ────────────────────────────────────────────────────
+
+/**
+ * The alert for a forward: one SMS from the tracking number, through the same
+ * Tychron setup replies use. Throws with `notSent` when nothing left here.
+ */
+async function sendForward({ business, to, text }) {
+  const phone = await getBusinessPhoneSettings(business);
+  if (!phone || Number(phone.eCarrierId) !== CARRIER_TYCHRON || !phone.jsonSettings?.apiToken) {
+    throw Object.assign(new Error('No Tychron API token for this number — set it in /admin → Tychron setup'), { notSent: true });
+  }
+  return sendTychronMessage({
+    from: toE164Us10(business),
+    to: toE164Us10(to),
+    text,
+    attachments: [],
+    settings: { ...phone.jsonSettings, applicationName: phone.carrierApplicationName },
+  });
+}
+
+app.get('/api/echobeat/forwarding', async (req, res, next) => {
+  try {
+    res.json(await forwarder.describe({ limit: req.query.limit }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/echobeat/forwarding', async (req, res, next) => {
+  try {
+    await forwarder.saveSettings(req.body || {});
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    if (forwarder.isMissingTable(error)) return res.status(503).json({ error: 'The EchoBeat tables have not been created yet' });
+    next(error);
+  }
+});
+
+app.post('/api/echobeat/forwarding/:messageId/retry', async (req, res, next) => {
+  try {
+    const iMessageId = Number(req.params.messageId);
+    if (!Number.isSafeInteger(iMessageId) || iMessageId <= 0) return res.status(400).json({ error: 'messageId must be a number' });
+    const updated = await forwarder.retry(iMessageId);
+    if (!updated) return res.status(409).json({ error: 'That forward is not one that can be retried (sent, delivered, dry run, or already queued)' });
+    res.json({ ok: true });
+  } catch (error) {
+    if (forwarder.isMissingTable(error)) return res.status(503).json({ error: 'The forwarding tables have not been created yet' });
+    next(error);
+  }
+});
+
 app.post('/api/echobeat/replay', async (req, res, next) => {
   try {
     res.json(await replayJournal({ includeRejected: Boolean(req.body?.includeRejected), minAgeMs: 0 }));
@@ -1692,7 +1752,9 @@ async function main() {
   const { base, table } = envSource() ? { base: 'process environment', table: 'EchoBeat' } : sourceNames();
   journal.loadFromDisk();
   if (envSource()) {
-    spamCheck.start({ echoDb, environment: () => settings() });
+    // Forwarding acts on spam verdicts as soon as a sweep records them.
+    spamCheck.start({ echoDb, environment: () => settings(), onSwept: () => forwarder.kick() });
+    forwarder.start({ echoDb, send: sendForward, spamCheckActive: () => spamCheck.active() });
     // Keeps webhook authentication in step with /admin within 15 seconds.
     loadTychronAdmin();
     setInterval(loadTychronAdmin, 15_000).unref();
