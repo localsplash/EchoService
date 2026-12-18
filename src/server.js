@@ -38,6 +38,7 @@ const { clientInTrustedNetwork } = require('./trust');
 const logbook = require('./logbook');
 const webhookWatch = require('./webhookWatch');
 const journal = require('./inboundJournal');
+const { fitImageForMms } = require('./mmsImage');
 const {
   loadPolicy,
   policyState,
@@ -534,12 +535,21 @@ async function sendViaTychron({ res, business, customer, text, draftMediaIds, se
       console.warn(`[send:tychron] Draft file missing on disk: ${draftFilePath} — skipping`);
       continue;
     }
-    attachments.push({
-      uidMediaId: draft.uidDraftMediaId,
+    // Phone photos are routinely larger than Tychron carries; shrink them the
+    // way a handset would. What is stored below is what was sent.
+    const fitted = await fitImageForMms({
       buffer: fs.readFileSync(draftFilePath),
       contentType: draft.contentType,
       displayName: draft.displayName,
-      iContentLength: Number(draft.iContentLength) || 0,
+    });
+    if (fitted.note) console.log(`[send:tychron] ${draft.displayName}: ${fitted.note}`);
+    attachments.push({
+      uidMediaId: draft.uidDraftMediaId,
+      buffer: fitted.buffer,
+      contentType: fitted.contentType,
+      displayName: fitted.displayName,
+      iContentLength: fitted.resized ? fitted.buffer.length : Number(draft.iContentLength) || 0,
+      resized: fitted.resized,
       draftFilePath
     });
   }
@@ -576,7 +586,12 @@ async function sendViaTychron({ res, business, customer, text, draftMediaIds, se
         // Move the draft file into the permanent per-message layout.
         const { dir, filePath, thumbPath } = buildStoragePaths(business, customer, iMessageId, attachment.uidMediaId, attachment.displayName);
         fs.mkdirSync(dir, { recursive: true });
-        fs.renameSync(attachment.draftFilePath, filePath);
+        if (attachment.resized) {
+          fs.writeFileSync(filePath, attachment.buffer);
+          unlinkIfExists(attachment.draftFilePath);
+        } else {
+          fs.renameSync(attachment.draftFilePath, filePath);
+        }
 
         let thumbnailPath = null;
         const thumbGenerated = await generateThumbnail(filePath, thumbPath, attachment.contentType);
