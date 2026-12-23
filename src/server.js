@@ -42,6 +42,7 @@ const { fitImageForMms, fitForBandwidth } = require('./mmsImage');
 const spamCheck = require('./spamCheck');
 const forwarder = require('./forwarder');
 const dudaForms = require('./dudaForms');
+const vibesiteForms = require('./vibesiteForms');
 const {
   loadPolicy,
   policyState,
@@ -691,6 +692,8 @@ app.use(
   ['/v1/tychron', LEGACY_TYCHRON_PATH, '/v1/bandwidth', LEGACY_BANDWIDTH_INBOUND_PATH, LEGACY_BANDWIDTH_STATUS_PATH],
   journal.capture((req) => callerAddress(req))
 );
+// VibeSite submissions are signed over their raw bytes, and have a small limit of their own.
+app.post(vibesiteForms.PATH, vibesiteForms.readBody);
 app.use(express.json({ limit: '10mb' }));
 // Access lines go to the log viewer as a level of their own, and to stdout
 // exactly as before.
@@ -716,6 +719,8 @@ mountPolicy(app);
  *     ones, so a carrier going quiet stays visible.
  *   - `/v1/duda/form-submissions/<secret>` — Duda's form-submission webhook
  *     (dudaForms.js). The secret in the path is its authentication.
+ *   - `/v1/vibesite/form-submissions/` — the VibeSite lead service
+ *     (vibesiteForms.js). Each request is signed.
  *   - `/ping` — the container HEALTHCHECK, and the one thing that should still
  *     answer when nothing else can. It reveals nothing.
  *   - `/api/policy` — the way out of a failed load, gated in the same way.
@@ -727,6 +732,7 @@ mountPolicy(app);
 const OPEN_TO_ANY_NETWORK = [
   /^\/v1\/(bandwidth|tychron)\//,
   /^\/v1\/duda\/form-submissions\/[^/]+\/?$/,
+  /^\/v1\/vibesite\/form-submissions\/?$/,
   /^\/Messaging\/WebhookHandlers\/(MobileMessages|BandwidthMessages|BandwidthDeliveryReceipts)\/?$/i,
   /^\/ping$/,
   /^\/api\/policy/
@@ -1631,6 +1637,9 @@ app.post(LEGACY_TYCHRON_PATH, watchTychron, requireWebhookBasicAuth('TYCHRON'), 
 // Its own route, table and sweep: nothing here touches the carrier webhooks.
 app.post('/v1/duda/form-submissions/:secret', (req, res) => dudaForms.receive(req, res));
 
+// ── EchoBeat: VibeSite website form submissions (vibesiteForms.js) ──────────
+app.post(vibesiteForms.PATH, (req, res, next) => vibesiteForms.receive(req, res).catch(next));
+
 // ── EchoBeat: journal status and replay ─────────────────────────────────────
 
 let replaying = false;
@@ -1909,6 +1918,38 @@ app.post('/api/echobeat/formfills/:id/retry', async (req, res, next) => {
   }
 });
 
+app.get('/api/echobeat/vibesite-formfills', async (req, res, next) => {
+  try {
+    res.json(await vibesiteForms.describe({ limit: req.query.limit }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/echobeat/vibesite-formfills', async (req, res, next) => {
+  try {
+    await vibesiteForms.saveSettings(req.body || {});
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    if (vibesiteForms.isMissingTable(error)) return res.status(503).json({ error: 'The EchoBeat tables have not been created yet' });
+    next(error);
+  }
+});
+
+app.post('/api/echobeat/vibesite-formfills/:id/retry', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'id must be a number' });
+    const updated = await vibesiteForms.retry(id);
+    if (!updated) return res.status(409).json({ error: 'Only a text whose outcome is unknown can be retried' });
+    res.json({ ok: true });
+  } catch (error) {
+    if (vibesiteForms.isMissingTable(error)) return res.status(503).json({ error: 'The form-fill table has not been created yet' });
+    next(error);
+  }
+});
+
 app.post('/api/echobeat/replay', async (req, res, next) => {
   try {
     res.json(await replayJournal({ includeRejected: Boolean(req.body?.includeRejected), minAgeMs: 0 }));
@@ -1940,6 +1981,14 @@ async function main() {
     forwarder.start({ echoDb, send: sendForward, spamCheckActive: () => spamCheck.active() });
     // Duda form fills reuse the client list, the spam check and the send, unchanged.
     dudaForms.start({
+      echoDb,
+      send: sendForward,
+      spamCheckActive: () => spamCheck.active(),
+      classify: (text) => spamCheck.test(text),
+      clients: () => forwarder.loadClients(),
+    });
+    // VibeSite form fills: the same again, with their own table, mode and sweep.
+    vibesiteForms.start({
       echoDb,
       send: sendForward,
       spamCheckActive: () => spamCheck.active(),

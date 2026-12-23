@@ -102,6 +102,9 @@ services:
       DUDA_WEBHOOK_SECRET: ${DUDA_WEBHOOK_SECRET-}
       DUDA_API_USER: ${DUDA_API_USER-}
       DUDA_API_PASSWORD: ${DUDA_API_PASSWORD-}
+      # VibeSite form submissions: the key vibesite-lead-submit signs with (its
+      # ECHOBEAT_WEBHOOK_SECRET). Blank or under 32 characters: answers 503.
+      VIBESITE_WEBHOOK_SECRET: ${VIBESITE_WEBHOOK_SECRET-}
       # Deployment network policy, not a setting. With a reverse proxy in
       # front, leave this at the loopback default so X-Forwarded-For is
       # ignored and no public request can be taken for a trusted one.
