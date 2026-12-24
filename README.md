@@ -71,7 +71,7 @@ differs from `main` in three ways; everything else below still applies.
   path segment is the authentication; Duda cannot send credentials). Each
   payload is stored as received in `echobeat_tbl_FormFill` and answered `200`
   (`503` if it cannot be stored, so Duda retries and keeps a dead letter).
-  A 15-second sweep ([`src/dudaForms.js`](src/dudaForms.js)) then looks up
+  A 15-second sweep ([`src/formFills.js`](src/formFills.js)) then looks up
   the site's own contact number in its Duda content library (with
   `DUDA_API_USER`/`DUDA_API_PASSWORD`, cached per site), matches it to a
   tracking number on the client list, runs the message text through the same
@@ -85,6 +85,23 @@ differs from `main` in three ways; everything else below still applies.
   and `POST /api/echobeat/formfills/:id/retry` serve EchoWeb's **Form fills**
   tab. It shares nothing with the carrier webhooks, the journal or the SMS
   tables.
+- **VibeSite website form submissions.** `vibesite-lead-submit` posts each lead
+  it has accepted to `POST /v1/vibesite/form-submissions/`, signed with
+  `VIBESITE_WEBHOOK_SECRET` (`X-VibeSite-Timestamp`: Unix seconds;
+  `X-VibeSite-Signature`: `v1=` and the hex HMAC-SHA256 of
+  `<timestamp>.<raw body>`; five minutes' tolerance). Anything but
+  `form_fill_source: VibeSite` with `event_type: VIBESITE_FORM_SUBMITTED_V1` is
+  refused, as is a payload that names a forwarding number. `ct_number`, the
+  site's call tracking number, is matched to the client list, and the number a
+  lead is texted to comes only from that list; it is never in an answer, a log
+  line or `/admin` beyond its last four digits. An `event_id` is stored once
+  ([`src/vibesiteForms.js`](src/vibesiteForms.js), `echobeat_tbl_VibeSiteFormFill`).
+  Everything after that is the Duda pipeline ([`src/formFills.js`](src/formFills.js))
+  with its own mode (`vibesiteformfill.mode`), without any call to Duda. Retry
+  is only for a text whose outcome is unknown.
+  `GET`/`PUT /api/echobeat/vibesite-formfills` and
+  `POST /api/echobeat/vibesite-formfills/:id/retry` serve EchoWeb's **VibeSite
+  form fills** tab.
 - **The legacy callback address.** `POST /Messaging/WebhookHandlers/MobileMessages`
   takes SMS and MMS alike and tells them apart from the payload (`kind` for
   MMS, `type` for SMS). It is the address Tychron already posts to on
