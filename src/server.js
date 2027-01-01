@@ -45,7 +45,7 @@ const {
   callerAddress
 } = require('./networkPolicy');
 const { mountLogs } = require('./logsPage');
-const { findMessages, findMessage, parseMessageFilter, positiveInteger } = require('./messageQueries');
+const { findMessages, findMessage, deleteMessage, parseMessageFilter, positiveInteger } = require('./messageQueries');
 
 // Multer: store uploads in temp dir, max 3.5 MB per file, max 10 files
 const upload = multer({
@@ -217,10 +217,6 @@ async function markConversationRead(iBusinessNumber, iCustomerNumber) {
 
 async function markLatestConversationUnread(iBusinessNumber, iCustomerNumber) {
   await echoDb().query('CALL sms_usp_MessageReadLatest_SET(?, ?, 0)', [iBusinessNumber, iCustomerNumber]);
-}
-
-async function deleteMessage(iMessageId) {
-  await echoDb().query('CALL sms_usp_Message_DEL(?)', [iMessageId]);
 }
 
 async function deleteCustomer(iBusinessNumber, iCustomerNumber) {
@@ -691,9 +687,11 @@ app.get('/api/messages/:messageId', async (req, res, next) => {
 
 app.delete('/api/messages/:messageId', async (req, res, next) => {
   try {
-    const messageId = Number(req.params.messageId);
-    if (!messageId) return res.status(400).json({ error: 'messageId required' });
-    await deleteMessage(messageId);
+    const business = normalizeUs10(req.body?.businessNumber ?? req.query.businessNumber);
+    if (!business) return res.status(400).json({ error: 'businessNumber required' });
+    const messageId = positiveInteger(req.params.messageId);
+    const deleted = messageId ? await deleteMessage(echoDb(), business, messageId) : false;
+    if (!deleted) return res.status(404).json({ error: 'Message not found' });
     res.json({ ok: true });
   } catch (error) {
     next(error);

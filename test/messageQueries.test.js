@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { findMessages, findMessage, parseMessageFilter } = require('../src/messageQueries');
+const { findMessages, findMessage, deleteMessage, parseMessageFilter } = require('../src/messageQueries');
 
 function fakeDb(...results) {
   const calls = [];
@@ -36,4 +36,16 @@ test('a message of another business reads as absent', async () => {
   const db = fakeDb([]);
   assert.equal(await findMessage(db, 1, 9), null);
   assert.deepEqual(db.calls[0].values, [1, 9]);
+});
+
+test('a message is deleted only for the business it belongs to', async () => {
+  const other = fakeDb([]);
+  assert.equal(await deleteMessage(other, 1, 9), false);
+  assert.match(other.calls[0].sql, /iBusinessNumber = \? AND iMessageId = \?/);
+  assert.deepEqual(other.calls.map((c) => c.values), [[1, 9]]);
+
+  const own = fakeDb([{ iMessageId: 9 }]);
+  assert.equal(await deleteMessage(own, 1, 9), true);
+  assert.match(own.calls[1].sql, /sms_usp_Message_DEL/);
+  assert.deepEqual(own.calls[1].values, [9]);
 });
