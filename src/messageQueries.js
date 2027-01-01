@@ -1,5 +1,5 @@
 /**
- * Bounded message reads for API clients.
+ * Bounded message reads for API clients, and deleting one message.
  *
  * The browser loads whole conversations; a program polling for new messages
  * needs small pages and a cursor it can trust. The cursor is iMessageId, which
@@ -83,4 +83,16 @@ async function findMessage(db, iBusinessNumber, iMessageId) {
   return (await withMedia(db, rows))[0] ?? null;
 }
 
-module.exports = { findMessages, findMessage, parseMessageFilter, positiveInteger };
+/** Deletes a message of this business. False when it has no such message. */
+async function deleteMessage(db, iBusinessNumber, iMessageId) {
+  // sms_usp_Message_DEL takes only an id, so ownership is settled here first.
+  const [rows] = await db.query(
+    'SELECT iMessageId FROM sms_tbl_Message WHERE iBusinessNumber = ? AND iMessageId = ?',
+    [iBusinessNumber, iMessageId]
+  );
+  if (!rows.length) return false;
+  await db.query('CALL sms_usp_Message_DEL(?)', [iMessageId]);
+  return true;
+}
+
+module.exports = { findMessages, findMessage, deleteMessage, parseMessageFilter, positiveInteger };

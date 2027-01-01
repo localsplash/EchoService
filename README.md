@@ -154,6 +154,7 @@ are removed with no aliases: update registrations when deploying this change.
   `before`, `direction=inbound|outbound`, `unread=true`, `limit` (1–100, default 50).
   Returns `{items, hasMore}`
 - `GET /api/messages/:messageId?businessNumber=` — one message with its delivery status
+- `DELETE /api/messages/:messageId?businessNumber=` — delete one message of that business
 - `GET|POST|DELETE /api/drafts/:customer/media` — draft attachments
 - `POST /api/conversations/:customer/send` — outbound SMS/MMS
 - `GET|POST|PUT /api/carriers`, `/api/carrier-applications`, `/api/business-phones`
