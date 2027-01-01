@@ -45,6 +45,7 @@ const {
   callerAddress
 } = require('./networkPolicy');
 const { mountLogs } = require('./logsPage');
+const { findMessages, findMessage, parseMessageFilter, positiveInteger } = require('./messageQueries');
 
 // Multer: store uploads in temp dir, max 3.5 MB per file, max 10 files
 const upload = multer({
@@ -530,7 +531,7 @@ async function sendViaTychron({ res, business, customer, text, draftMediaIds, se
     }
   }
 
-  return res.json({ ok: true, provider: sent.raw });
+  return res.json({ ok: true, iMessageId, provider: sent.raw });
 }
 
 app.use(helmet());
@@ -657,6 +658,32 @@ app.post('/api/conversations/:customer/mark-unread', async (req, res, next) => {
     const customer = normalizeUs10(req.params.customer);
     await markLatestConversationUnread(business, customer);
     res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Bounded reads behind EchoWeb's public /api/v1 (see messageQueries.js).
+app.get('/api/messages', async (req, res, next) => {
+  try {
+    const business = normalizeUs10(req.query.businessNumber);
+    if (!business) return res.status(400).json({ error: 'businessNumber required' });
+    const filter = parseMessageFilter(req.query);
+    if (filter.error) return res.status(400).json({ error: filter.error });
+    res.json(await findMessages(echoDb(), business, normalizeUs10(req.query.customer), filter));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/messages/:messageId', async (req, res, next) => {
+  try {
+    const business = normalizeUs10(req.query.businessNumber);
+    if (!business) return res.status(400).json({ error: 'businessNumber required' });
+    const messageId = positiveInteger(req.params.messageId);
+    const item = messageId ? await findMessage(echoDb(), business, messageId) : null;
+    if (!item) return res.status(404).json({ error: 'Message not found' });
+    res.json({ item });
   } catch (error) {
     next(error);
   }
@@ -933,10 +960,14 @@ app.post('/api/conversations/:customer/send', async (req, res) => {
       }
     }
 
-    return res.json({ ok: true, provider: data });
+    return res.json({ ok: true, iMessageId, provider: data });
   } catch (error) {
     const details = error?.response?.data ?? error?.message;
-    return res.status(200).json({ ok: false, error: 'Provider send failed', details });
+    // Only an answer from the carrier proves the message did not go out. A
+    // timeout, or a fault after the carrier accepted it, leaves that open, and
+    // a caller that retries automatically has to know the difference.
+    const carrierRejected = Boolean(error?.response);
+    return res.status(200).json({ ok: false, carrierRejected, error: 'Provider send failed', details });
   }
 });
 
