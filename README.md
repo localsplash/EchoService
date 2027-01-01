@@ -149,6 +149,11 @@ are removed with no aliases: update registrations when deploying this change.
 
 - `GET /ping` — settings-independent liveness; `GET /health` — gated database check
 - `GET|POST|DELETE /api/conversations/...` — threads, messages, read state
+- `GET /api/messages?businessNumber=` — newest messages first across every conversation, or
+  one with `customer`; `after=<iMessageId>` instead pages forward, oldest first. Also
+  `before`, `direction=inbound|outbound`, `unread=true`, `limit` (1–100, default 50).
+  Returns `{items, hasMore}`
+- `GET /api/messages/:messageId?businessNumber=` — one message with its delivery status
 - `GET|POST|DELETE /api/drafts/:customer/media` — draft attachments
 - `POST /api/conversations/:customer/send` — outbound SMS/MMS
 - `GET|POST|PUT /api/carriers`, `/api/carrier-applications`, `/api/business-phones`
